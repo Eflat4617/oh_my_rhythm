@@ -58,6 +58,7 @@ pub(crate) fn restore_support(root: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) fn backup_restore_support(
     state: tauri::State<'_, crate::AppState>,
@@ -137,7 +138,7 @@ fn register_cancellation(id: String) -> Result<CancellationRegistration, String>
     active.insert(id.clone(), cancellation.clone());
     Ok(CancellationRegistration { id, cancellation })
 }
-#[tauri::command]
+#[cfg_attr(feature = "app", tauri::command)]
 pub(crate) fn backup_cancel(operation_id: String) -> Result<bool, String> {
     let active = ACTIVE_CANCELLATIONS
         .lock()
@@ -357,8 +358,34 @@ fn referenced_resources(
     Ok(files)
 }
 
+/// Rhythm schemas from 43 on were always written next to the planner's
+/// tables: 043 runs after the planner's migrations (PHASE2-PLAN §2.1).
+const FIRST_PLANNER_SCHEMA: i64 = 43;
+const PLANNER_NEWER: &str =
+    "이 백업의 계획 데이터는 더 새로운 Rhythm에서 만들어져 복원할 수 없습니다. 앱을 업데이트해 주세요.";
+const PLANNER_CHANGED: &str = "이 백업의 계획 데이터 형식이 이 버전의 Rhythm과 맞지 않습니다.";
+const PLANNER_MISSING: &str = "백업 데이터베이스에 계획 데이터가 빠져 있습니다.";
+
+/// Checks a snapshot's planner tables against this build without writing
+/// (`ohmydate_store::verify_schema`, DECISIONS D7): a newer planner version
+/// or an applied migration this build does not embed (another checksum, or a
+/// gap) is refused, and so is a profile at schema 43 or later without them. A
+/// backup from before the planner (Rhythm 2.x, schema 42 or older) has none
+/// and passes; the first `Store::open` after its restore creates them and
+/// moves its calendar todos into tasks (044).
+fn check_planner_schema(connection: &rusqlite::Connection, schema: i64) -> Result<(), String> {
+    match ohmydate_store::verify_schema(connection) {
+        Ok(0) if schema >= FIRST_PLANNER_SCHEMA => Err(PLANNER_MISSING.into()),
+        Ok(_) => Ok(()),
+        Err(ohmydate_store::StoreError::NewerSchema { .. }) => Err(PLANNER_NEWER.into()),
+        Err(ohmydate_store::StoreError::MigrationChanged { .. }) => Err(PLANNER_CHANGED.into()),
+        Err(_) => Err("백업의 계획 데이터를 확인하지 못했습니다.".into()),
+    }
+}
+
 /// Rejects a snapshot whose schema version or notice count differs from the
-/// values recorded when the backup started.
+/// values recorded when the backup started, or whose planner tables this
+/// build could not restore.
 fn validate_snapshot_summary(
     path: &Path,
     expected_schema: i64,
@@ -376,9 +403,12 @@ fn validate_snapshot_summary(
     if schema != expected_schema || documents < 0 || documents as u64 != expected_documents {
         return Err("데이터베이스 스냅샷의 요약 정보가 일치하지 않습니다.".into());
     }
-    Ok(())
+    check_planner_schema(&connection, schema)
 }
-#[cfg(test)]
+/// Writes a backup archive of `snapshot` (an online-backup copy of the
+/// database, never the live file) and the resources it references to
+/// `destination`, which must not exist. Device sync's local backup before a
+/// choice that replaces records uses it too (`device_sync/local_backup.rs`).
 pub(crate) fn create(
     destination: &Path,
     snapshot: &Path,
@@ -725,6 +755,18 @@ fn extract_verified_cancellable(
     result
 }
 
+/// What the restore command does before the app quits (the archive verified
+/// into staging under `root`, the journal written), for tests outside this
+/// module; the next open finishes it through [`recover_pending_restore`].
+#[cfg(test)]
+pub(crate) fn stage_restore_for_tests(root: &Path, source: &Path) -> Result<(), String> {
+    stage_restore(
+        root,
+        source,
+        &BackupCancellation(AtomicU8::new(CANCELLABLE)),
+    )
+}
+
 #[cfg(test)]
 #[path = "backup_tests.rs"]
 mod populated_tests;
@@ -740,6 +782,7 @@ fn timestamp() -> String {
         .to_string()
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn backup_create(
     state: tauri::State<'_, crate::AppState>,
@@ -791,7 +834,7 @@ pub(crate) async fn backup_create(
     .map_err(|_| "백업 작업을 마치지 못했습니다.".to_owned())?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "app", tauri::command)]
 pub(crate) async fn backup_inspect(
     source: String,
     operation_id: String,
@@ -808,3 +851,11 @@ pub(crate) async fn backup_inspect(
 
 mod restore;
 pub(crate) use restore::*;
+// What a finished restore left: the phone removes it after a week.
+mod previous;
+#[cfg(feature = "app")]
+pub(crate) use previous::*;
+// Android refuses hard links in app folders (`publish_android.rs`); the other
+// ways it publishes are tested on the Linux host.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod publish_android;

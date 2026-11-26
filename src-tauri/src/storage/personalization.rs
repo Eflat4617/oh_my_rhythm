@@ -1,7 +1,7 @@
 use super::Store;
 use crate::archive::model::DocumentItem;
 use rusqlite::types::Value;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -139,7 +139,7 @@ fn positive_polarity() -> String {
     "positive".into()
 }
 
-fn current_activity_sequence(tx: &Transaction<'_>) -> Result<i64, String> {
+fn current_activity_sequence(tx: &Connection) -> Result<i64, String> {
     tx.query_row(
         "SELECT sequence FROM personalization_activity WHERE id=1",
         [],
@@ -148,7 +148,7 @@ fn current_activity_sequence(tx: &Transaction<'_>) -> Result<i64, String> {
     .map_err(|e| e.to_string())
 }
 
-pub(crate) fn next_activity_sequence(tx: &Transaction<'_>) -> Result<i64, String> {
+pub(crate) fn next_activity_sequence(tx: &Connection) -> Result<i64, String> {
     tx.execute(
         "UPDATE personalization_activity SET sequence=sequence+1 WHERE id=1",
         [],
@@ -158,7 +158,7 @@ pub(crate) fn next_activity_sequence(tx: &Transaction<'_>) -> Result<i64, String
 }
 
 pub(crate) fn insert_evidence(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     document_id: i64,
     kind: &str,
     sequence: i64,
@@ -603,155 +603,159 @@ impl Store {
             .connection
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        let recompute_due: bool = tx
-            .query_row(
-                "SELECT sequence<>recomputed_sequence OR last_recomputed_at IS NULL
-                    OR last_recomputed_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')
-                 FROM personalization_activity WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if !recompute_due {
-            tx.commit().map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-        tx.execute(
-            "DELETE FROM personalization_evidence
-             WHERE created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-'||?1||' days')",
-            [EVIDENCE_RETENTION_DAYS],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "DELETE FROM personalization_suppressed
-             WHERE NOT EXISTS(
-                 SELECT 1 FROM personalization_evidence e
-                 WHERE e.topic=personalization_suppressed.topic
-             )",
+        recompute_learned_in(&tx)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+}
+
+/// Recomputes the learned interests from the evidence, in the caller's
+/// transaction: when the activity moved since the last time, or a day passed.
+/// Device sync applies another device's saves and 관심 표시 with it.
+pub(crate) fn recompute_learned_in(tx: &Connection) -> Result<(), String> {
+    let recompute_due: bool = tx
+        .query_row(
+            "SELECT sequence<>recomputed_sequence OR last_recomputed_at IS NULL
+                OR last_recomputed_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')
+             FROM personalization_activity WHERE id=1",
             [],
+            |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-        let explicit_aliases = {
-            let mut statement = tx
-                .prepare(
-                    "SELECT aliases_json FROM personalization_interests WHERE origin='explicit'",
-                )
-                .map_err(|e| e.to_string())?;
-            let stored = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            stored
-                .into_iter()
-                .flat_map(|raw| serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default())
-                .map(|alias| interest_key(&alias))
-                .collect::<HashSet<_>>()
-        };
+    if !recompute_due {
+        return Ok(());
+    }
+    tx.execute(
+        "DELETE FROM personalization_evidence
+         WHERE created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-'||?1||' days')",
+        [EVIDENCE_RETENTION_DAYS],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM personalization_suppressed
+         WHERE NOT EXISTS(
+             SELECT 1 FROM personalization_evidence e
+             WHERE e.topic=personalization_suppressed.topic
+         )",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    let explicit_aliases = {
         let mut statement = tx
-            .prepare(
-                "SELECT e.topic,COUNT(DISTINCT e.document_id),MAX(e.activity_sequence)
-                 FROM personalization_evidence e
-                 JOIN document_state s ON s.document_id=e.document_id
-                 LEFT JOIN personalization_feedback f ON f.document_id=e.document_id
-                 WHERE e.created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-'||?1||' days')
-                   AND ((e.kind='feedback' AND f.value='interested')
-                    OR (e.kind='saved' AND s.saved=1))
-                   AND NOT EXISTS(SELECT 1 FROM trashed_documents trash WHERE trash.document_id=e.document_id)
-                   AND NOT EXISTS(
-                       SELECT 1 FROM personalization_interests p
-                       WHERE p.normalized=e.topic AND p.origin='explicit'
-                   )
-                 GROUP BY e.topic
-                 HAVING COUNT(DISTINCT e.document_id)>=2
-                    AND MAX(e.activity_sequence)>COALESCE(
-                        (SELECT baseline_sequence FROM personalization_suppressed WHERE topic=e.topic),0
-                    )
-                 ORDER BY COUNT(DISTINCT e.document_id) DESC,MAX(e.activity_sequence) DESC,e.topic
-                 LIMIT ?2",
-            )
+            .prepare("SELECT aliases_json FROM personalization_interests WHERE origin='explicit'")
             .map_err(|e| e.to_string())?;
-        let rows = statement
-            .query_map(
-                params![EVIDENCE_RETENTION_DAYS, LEARNED_INTEREST_LIMIT],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        drop(statement);
-        let mut active = HashSet::new();
-        for (topic, count, latest_sequence) in rows {
-            // The query above already excludes topics that are explicit interests; an explicit
-            // alias can still represent this topic, so do not create a duplicate learned row.
-            if explicit_aliases.contains(&topic) {
-                continue;
-            }
-            let baseline: Option<i64> = tx
-                .query_row(
-                    "SELECT baseline_sequence FROM personalization_suppressed WHERE topic=?1",
-                    [&topic],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let suppressed = baseline.is_some_and(|sequence| latest_sequence <= sequence);
-            if suppressed {
-                continue;
-            }
-            if baseline.is_some() {
-                tx.execute(
-                    "DELETE FROM personalization_suppressed WHERE topic=?1",
-                    [&topic],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            let (name, aliases) = display_topic(&topic);
-            let aliases_json = serde_json::to_string(aliases).map_err(|e| e.to_string())?;
-            let summary =
-                format!("서로 다른 {count}개 공지에서 저장하거나 관심 표시한 행동을 근거로 제안");
-            tx.execute(
-                "INSERT INTO personalization_interests(name,normalized,aliases_json,priority,origin,evidence_count,evidence_summary)
-                 VALUES(?1,?2,?3,1,'learned',?4,?5)
-                 ON CONFLICT(normalized) DO UPDATE SET evidence_count=excluded.evidence_count,
-                 evidence_summary=excluded.evidence_summary,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                 WHERE personalization_interests.origin='learned'
-                   AND (personalization_interests.evidence_count<>excluded.evidence_count
-                        OR personalization_interests.evidence_summary<>excluded.evidence_summary)",
-                params![name, topic, aliases_json, count, summary],
-            )
-            .map_err(|e| e.to_string())?;
-            active.insert(topic);
-        }
-        let mut existing = tx
-            .prepare("SELECT normalized FROM personalization_interests WHERE origin='learned'")
-            .map_err(|e| e.to_string())?
+        let stored = statement
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        existing.retain(|topic| !active.contains(topic));
-        for topic in existing {
+        stored
+            .into_iter()
+            .flat_map(|raw| serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default())
+            .map(|alias| interest_key(&alias))
+            .collect::<HashSet<_>>()
+    };
+    let mut statement = tx
+        .prepare(
+            "SELECT e.topic,COUNT(DISTINCT e.document_id),MAX(e.activity_sequence)
+             FROM personalization_evidence e
+             JOIN document_state s ON s.document_id=e.document_id
+             LEFT JOIN personalization_feedback f ON f.document_id=e.document_id
+             WHERE e.created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-'||?1||' days')
+               AND ((e.kind='feedback' AND f.value='interested')
+                OR (e.kind='saved' AND s.saved=1))
+               AND NOT EXISTS(SELECT 1 FROM trashed_documents trash WHERE trash.document_id=e.document_id)
+               AND NOT EXISTS(
+                   SELECT 1 FROM personalization_interests p
+                   WHERE p.normalized=e.topic AND p.origin='explicit'
+               )
+             GROUP BY e.topic
+             HAVING COUNT(DISTINCT e.document_id)>=2
+                AND MAX(e.activity_sequence)>COALESCE(
+                    (SELECT baseline_sequence FROM personalization_suppressed WHERE topic=e.topic),0
+                )
+             ORDER BY COUNT(DISTINCT e.document_id) DESC,MAX(e.activity_sequence) DESC,e.topic
+             LIMIT ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(
+            params![EVIDENCE_RETENTION_DAYS, LEARNED_INTEREST_LIMIT],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(statement);
+    let mut active = HashSet::new();
+    for (topic, count, latest_sequence) in rows {
+        // The query above already excludes topics that are explicit interests; an explicit
+        // alias can still represent this topic, so do not create a duplicate learned row.
+        if explicit_aliases.contains(&topic) {
+            continue;
+        }
+        let baseline: Option<i64> = tx
+            .query_row(
+                "SELECT baseline_sequence FROM personalization_suppressed WHERE topic=?1",
+                [&topic],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let suppressed = baseline.is_some_and(|sequence| latest_sequence <= sequence);
+        if suppressed {
+            continue;
+        }
+        if baseline.is_some() {
             tx.execute(
-                "DELETE FROM personalization_interests WHERE origin='learned' AND normalized=?1",
-                [topic],
+                "DELETE FROM personalization_suppressed WHERE topic=?1",
+                [&topic],
             )
             .map_err(|e| e.to_string())?;
         }
+        let (name, aliases) = display_topic(&topic);
+        let aliases_json = serde_json::to_string(aliases).map_err(|e| e.to_string())?;
+        let summary =
+            format!("서로 다른 {count}개 공지에서 저장하거나 관심 표시한 행동을 근거로 제안");
         tx.execute(
-            "UPDATE personalization_activity
-             SET recomputed_sequence=sequence,last_recomputed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-             WHERE id=1",
-            [],
+            "INSERT INTO personalization_interests(name,normalized,aliases_json,priority,origin,evidence_count,evidence_summary)
+             VALUES(?1,?2,?3,1,'learned',?4,?5)
+             ON CONFLICT(normalized) DO UPDATE SET evidence_count=excluded.evidence_count,
+             evidence_summary=excluded.evidence_summary,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE personalization_interests.origin='learned'
+               AND (personalization_interests.evidence_count<>excluded.evidence_count
+                    OR personalization_interests.evidence_summary<>excluded.evidence_summary)",
+            params![name, topic, aliases_json, count, summary],
         )
         .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(())
+        active.insert(topic);
     }
+    let mut existing = tx
+        .prepare("SELECT normalized FROM personalization_interests WHERE origin='learned'")
+        .map_err(|e| e.to_string())?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    existing.retain(|topic| !active.contains(topic));
+    for topic in existing {
+        tx.execute(
+            "DELETE FROM personalization_interests WHERE origin='learned' AND normalized=?1",
+            [topic],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.execute(
+        "UPDATE personalization_activity
+         SET recomputed_sequence=sequence,last_recomputed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE id=1",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }

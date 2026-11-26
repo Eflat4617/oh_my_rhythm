@@ -1,4 +1,6 @@
 //! Synthetic transport and temporary-profile checks; no school requests occur.
+//! The scripted transport and page builders also serve the block reminder's
+//! seat line tests (`proactive::blocks::tests`).
 use super::*;
 use crate::{
     archive::network::{Access, Fetch, FetchError},
@@ -9,15 +11,15 @@ use std::{collections::VecDeque, path::PathBuf};
 use tokio::sync::Semaphore;
 use url::Url;
 
-const COMMON: &str = "/SEAT/domian5.asp";
+pub(crate) const COMMON: &str = "/SEAT/domian5.asp";
 
-enum Reply {
+pub(crate) enum Reply {
     Html(String),
     Error(FetchError),
     Blocked(String, Arc<Block>),
 }
 
-struct Block {
+pub(crate) struct Block {
     entered: Semaphore,
     release: Semaphore,
     dropped: AtomicBool,
@@ -54,10 +56,10 @@ struct Script {
 }
 
 #[derive(Clone)]
-struct Fake(Arc<Mutex<Script>>);
+pub(crate) struct Fake(Arc<Mutex<Script>>);
 
 impl Fake {
-    fn new(steps: Vec<(&str, Reply)>) -> Self {
+    pub(crate) fn new(steps: Vec<(&str, Reply)>) -> Self {
         Self(Arc::new(Mutex::new(Script {
             steps: steps
                 .into_iter()
@@ -67,7 +69,7 @@ impl Fake {
         })))
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(crate) fn requests(&self) -> Vec<String> {
         self.0.lock().unwrap().requests.clone()
     }
 
@@ -186,7 +188,7 @@ impl Harness {
     }
 }
 
-fn clock(offset: i64) -> String {
+pub(crate) fn clock(offset: i64) -> String {
     let now = chrono::Utc::now() + chrono::Duration::seconds(offset);
     let now = now.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap());
     let hour = now.hour() % 12;
@@ -202,14 +204,14 @@ fn clock(offset: i64) -> String {
     )
 }
 
-fn summary(clock: &str) -> String {
+pub(crate) fn summary(clock: &str) -> String {
     let rows = rooms::all().into_iter().map(|room| format!(
         "<tr><td>1</td><td><a href=\"roomview5.asp?room_no={}\">{}</a></td><td>{}</td><td>{}</td><td>2</td></tr>",
         room.id, room.name, room.capacity, room.capacity - 2)).collect::<String>();
     format!("<table><tr><td>{clock}</td></tr><tr><th>순번</th><th>열람실명</th><th>전체 좌석수</th><th>사용 좌석수</th><th>잔여 좌석수</th></tr>{rows}</table>")
 }
 
-fn map(id: &str, available: &[u32], clock: &str) -> String {
+pub(crate) fn map(id: &str, available: &[u32], clock: &str) -> String {
     let room = rooms::get(id).unwrap();
     let positions = (1..=room.capacity)
         .map(|number| {

@@ -587,6 +587,111 @@ fn restored_seat_tokens_are_cleared_without_resetting_latches_or_rate_accounting
     }
 }
 
+#[test]
+fn restored_block_reminder_tokens_are_cleared_without_resetting_latches() {
+    let root = tempfile::tempdir().unwrap();
+    let stage = root.path().join("stage");
+    fs::create_dir(&stage).unwrap();
+    let live = root.path().join("rhythm.sqlite3");
+    let store = crate::storage::Store::open(&live).unwrap();
+    let connection = rusqlite::Connection::open(&live).unwrap();
+    connection.execute_batch(
+        "INSERT INTO planner_block_reminders(block_id,start_at,sent_at)
+         VALUES('0193a8f2-6c1e-7b41-9a2e-1f1d6a0b3c55',1794787200000,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+         INSERT INTO planner_block_reminder_tokens(token_hash,block_id,expires_at,created_at)
+         VALUES(printf('%064d',1),'0193a8f2-6c1e-7b41-9a2e-1f1d6a0b3c55',
+                strftime('%Y-%m-%dT%H:%M:%fZ','now','+30 minutes'),strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+    ).unwrap();
+    drop(connection);
+    store.backup_to(&stage.join("rhythm.sqlite3")).unwrap();
+    drop(store);
+    clear_restored_activation_tokens(&stage).unwrap();
+    for (path, expected_tokens) in [(live, 1), (stage.join("rhythm.sqlite3"), 0)] {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let count = |table: &str| {
+            connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(count("planner_block_reminder_tokens"), expected_tokens);
+        assert_eq!(count("planner_block_reminders"), 1);
+    }
+}
+
+#[test]
+fn restored_replan_alert_tokens_are_cleared_without_resetting_latches() {
+    let root = tempfile::tempdir().unwrap();
+    let stage = root.path().join("stage");
+    fs::create_dir(&stage).unwrap();
+    let live = root.path().join("rhythm.sqlite3");
+    let store = crate::storage::Store::open(&live).unwrap();
+    let connection = rusqlite::Connection::open(&live).unwrap();
+    connection.execute_batch(
+        "INSERT INTO planner_replan_alerts(proposal_id,expires_at,sent_at)
+         VALUES('0193a8f2-6c1e-7b41-9a2e-1f1d6a0b3c55',1794787200000,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+         INSERT INTO planner_replan_alert_tokens(token_hash,proposal_id,expires_at,created_at)
+         VALUES(printf('%064d',1),'0193a8f2-6c1e-7b41-9a2e-1f1d6a0b3c55',
+                strftime('%Y-%m-%dT%H:%M:%fZ','now','+30 minutes'),strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+    ).unwrap();
+    drop(connection);
+    store.backup_to(&stage.join("rhythm.sqlite3")).unwrap();
+    drop(store);
+    clear_restored_activation_tokens(&stage).unwrap();
+    for (path, expected_tokens) in [(live, 1), (stage.join("rhythm.sqlite3"), 0)] {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let count = |table: &str| {
+            connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(count("planner_replan_alert_tokens"), expected_tokens);
+        assert_eq!(count("planner_replan_alerts"), 1);
+    }
+}
+
+#[test]
+fn restored_overload_alert_tokens_are_cleared_without_resetting_latches_or_the_day() {
+    let root = tempfile::tempdir().unwrap();
+    let stage = root.path().join("stage");
+    fs::create_dir(&stage).unwrap();
+    let live = root.path().join("rhythm.sqlite3");
+    let store = crate::storage::Store::open(&live).unwrap();
+    let connection = rusqlite::Connection::open(&live).unwrap();
+    connection.execute_batch(
+        "INSERT INTO planner_overload_alerts(week_start,level,sent_at)
+         VALUES('2026-11-16','overloaded',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+         UPDATE planner_overload_check SET checked_on='2026-11-13';
+         INSERT INTO planner_overload_alert_tokens(token_hash,week_start,expires_at,created_at)
+         VALUES(printf('%064d',1),'2026-11-16',
+                strftime('%Y-%m-%dT%H:%M:%fZ','now','+30 minutes'),strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
+    ).unwrap();
+    drop(connection);
+    store.backup_to(&stage.join("rhythm.sqlite3")).unwrap();
+    drop(store);
+    clear_restored_activation_tokens(&stage).unwrap();
+    for (path, expected_tokens) in [(live, 1), (stage.join("rhythm.sqlite3"), 0)] {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let count = |sql: &str| {
+            connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM planner_overload_alert_tokens"),
+            expected_tokens
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM planner_overload_alerts"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM planner_overload_check WHERE checked_on='2026-11-13'"),
+            1
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_restore_refuses_prepared_database_tampering() {
@@ -677,4 +782,436 @@ fn windows_restore_recovers_after_process_abort_at_each_transition() {
         validate_staged_database(root.path(), 6, 1, 1).unwrap();
         assert_eq!(recover_pending_restore(root.path()).unwrap(), None);
     }
+}
+
+/// Archives `database` alone, as a build without this one's snapshot check
+/// would have written it (`create` refuses what these tests feed it).
+fn unchecked_archive(path: &Path, database: &Path, schema: i64) {
+    let bytes = fs::read(database).unwrap();
+    let manifest = Manifest {
+        format_version: FORMAT_VERSION,
+        created_at: "test".into(),
+        database_schema: schema,
+        documents: 0,
+        resources: 0,
+        resource_bytes: 0,
+        entries: vec![Entry {
+            path: "rhythm.sqlite3".into(),
+            bytes: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+        }],
+    };
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    zip.start_file("rhythm.sqlite3", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&bytes).unwrap();
+    zip.start_file(MANIFEST, SimpleFileOptions::default())
+        .unwrap();
+    serde_json::to_writer(&mut zip, &manifest).unwrap();
+    zip.finish().unwrap();
+}
+
+/// A snapshot of a new current profile (no notices), then changed by `sql`
+/// as another build would have left its planner tables.
+fn current_snapshot(directory: &Path, sql: &str) -> PathBuf {
+    let store = crate::storage::Store::open(&directory.join("live.sqlite3")).unwrap();
+    let snapshot = directory.join("snapshot.sqlite3");
+    store.backup_to(&snapshot).unwrap();
+    drop(store);
+    rusqlite::Connection::open(&snapshot)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    snapshot
+}
+
+fn planner_schema(path: &Path) -> i64 {
+    ohmydate_store::verify_schema(&rusqlite::Connection::open(path).unwrap()).unwrap()
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_backup_from_before_the_planner_restores_and_its_todos_become_tasks_on_open() {
+    use crate::storage::{planner::PlannerPorts, Store, MIGRATIONS, SCHEMA_VERSION};
+    use ohmydate_app::tasks;
+    let open = |path: &Path| Store::open_with_ports(path, PlannerPorts::pinned("Asia/Seoul").0);
+    let workspace = tempfile::tempdir().unwrap();
+    // What Rhythm 2.x backs up: schema 42, none of the planner's tables, a
+    // notice and two calendar todos, one linked to it.
+    let snapshot = workspace.path().join("rhythm-2.sqlite3");
+    let connection = rusqlite::Connection::open(&snapshot).unwrap();
+    for migration in &MIGRATIONS[..42] {
+        connection.execute_batch(migration).unwrap();
+    }
+    connection
+        .execute_batch(
+            "INSERT OR IGNORE INTO sources(id,name,organization,description,url,family,supported,subscribed)
+               VALUES('sogang-academic','학사','서강대학교','','https://www.sogang.ac.kr/','sogang',1,1);
+             INSERT INTO documents(id,source_id,external_id,canonical_url,title,published_at,body_html,body_text,content_hash,historical)
+               VALUES(1,'sogang-academic','100','https://www.sogang.ac.kr/100','장학 공지','2026-11-01','','','h1',0);
+             INSERT INTO calendar_todos(title,day,time,memo,created_at,document_id,reminder_minutes,reminder_sent) VALUES
+               ('보고서 제출','2026-11-20','09:30','3층 사무실','2026-11-01T00:00:00.000Z',NULL,30,1),
+               ('장학금 서류','2026-11-21',NULL,'','2026-11-01T00:00:01.000Z',1,1440,0);",
+        )
+        .unwrap();
+    drop(connection);
+    assert_eq!(planner_schema(&snapshot), 0);
+    let resources = workspace.path().join("resources");
+    fs::create_dir(&resources).unwrap();
+    let archive = workspace.path().join("rhythm-2.rhythm-backup");
+    create(&archive, &snapshot, &resources, "test".into(), 42, 1).unwrap();
+    let preview = inspect(&archive).unwrap();
+    assert_eq!((preview.database_schema, preview.documents), (42, 1));
+
+    // Restore over a current profile whose planner holds a task of its own.
+    let target = workspace.path().join("target");
+    let live = open(&target.join("rhythm.sqlite3")).unwrap();
+    live.planner_write(|unit| {
+        tasks::create(
+            unit,
+            &ohmydate_domain::TaskCreate {
+                title: "복원 전 할 일".into(),
+                ..ohmydate_domain::TaskCreate::default()
+            },
+        )
+    })
+    .unwrap();
+    drop(live);
+    let cancellation = BackupCancellation(AtomicU8::new(CANCELLABLE));
+    stage_restore(&target, &archive, &cancellation).unwrap();
+    let outcome = recover_pending_restore(&target).unwrap().unwrap();
+    assert_eq!((outcome.documents, outcome.resources), (1, 0));
+    // Installed as backed up; the planner's tables come with the next open.
+    let restored = target.join("rhythm.sqlite3");
+    assert_eq!(planner_schema(&restored), 0);
+
+    let store = open(&restored).unwrap();
+    assert_eq!(store.backup_summary().unwrap(), (SCHEMA_VERSION, 1));
+    assert_eq!(
+        store
+            .calendar_todos("2026-11-19", "2026-11-23")
+            .unwrap()
+            .iter()
+            .map(|todo| (
+                todo.title.as_str(),
+                todo.day.as_str(),
+                todo.time.as_deref(),
+                todo.memo.as_str(),
+                todo.document_id,
+                todo.reminder_minutes
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "보고서 제출",
+                "2026-11-20",
+                Some("09:30"),
+                "3층 사무실",
+                None,
+                Some(30)
+            ),
+            ("장학금 서류", "2026-11-21", None, "", Some(1), Some(1440)),
+        ]
+    );
+    // The replaced profile's planner data went with it.
+    assert_eq!(
+        store
+            .planner_read(|unit| tasks::list_open(unit, None))
+            .unwrap()
+            .len(),
+        2
+    );
+    drop(store);
+    assert_eq!(
+        planner_schema(&restored),
+        ohmydate_store::MIGRATIONS.last().unwrap().version
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_backup_with_a_newer_planner_schema_is_refused_before_anything_is_replaced() {
+    let workspace = tempfile::tempdir().unwrap();
+    let newer = ohmydate_store::MIGRATIONS.last().unwrap().version + 1;
+    let snapshot = current_snapshot(
+        workspace.path(),
+        &format!(
+            "INSERT INTO schema_migration(version,name,checksum,applied_at_ms) VALUES({newer},'future','{}',0)",
+            "0".repeat(64)
+        ),
+    );
+    let schema = crate::storage::SCHEMA_VERSION;
+    let resources = workspace.path().join("resources");
+    fs::create_dir(&resources).unwrap();
+    // Backup never writes an archive this build could not restore.
+    let refused = workspace.path().join("refused.rhythm-backup");
+    assert_eq!(
+        create(&refused, &snapshot, &resources, "test".into(), schema, 0).unwrap_err(),
+        PLANNER_NEWER
+    );
+    assert!(!refused.exists());
+
+    // An archive a newer build wrote is refused by preview and by restore,
+    // which leaves the live profile and no recovery files behind.
+    let archive = workspace.path().join("newer.rhythm-backup");
+    unchecked_archive(&archive, &snapshot, schema);
+    assert_eq!(inspect(&archive).unwrap_err(), PLANNER_NEWER);
+    let target = workspace.path().join("target");
+    drop(crate::storage::Store::open(&target.join("rhythm.sqlite3")).unwrap());
+    let before = fs::read(target.join("rhythm.sqlite3")).unwrap();
+    let cancellation = BackupCancellation(AtomicU8::new(CANCELLABLE));
+    assert_eq!(
+        stage_restore(&target, &archive, &cancellation).unwrap_err(),
+        PLANNER_NEWER
+    );
+    assert_eq!(fs::read(target.join("rhythm.sqlite3")).unwrap(), before);
+    assert!(!target.join(STAGING).exists());
+    assert!(!target.join(JOURNAL).exists());
+    assert_eq!(recover_pending_restore(&target).unwrap(), None);
+    assert_eq!(fs::read(target.join("rhythm.sqlite3")).unwrap(), before);
+}
+
+#[test]
+fn a_snapshot_whose_planner_history_differs_from_this_build_is_refused() {
+    let zeros = "0".repeat(64);
+    for (change, expected) in [
+        // An applied migration edited after the fact.
+        (
+            format!("UPDATE schema_migration SET checksum='{zeros}' WHERE version=1"),
+            PLANNER_CHANGED,
+        ),
+        // A gap in the applied history.
+        (
+            "DELETE FROM schema_migration WHERE version=2".to_owned(),
+            PLANNER_CHANGED,
+        ),
+        // Schema 43 and later always carry the planner's tables.
+        ("DROP TABLE schema_migration".to_owned(), PLANNER_MISSING),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let snapshot = current_snapshot(workspace.path(), &change);
+        let schema = crate::storage::SCHEMA_VERSION;
+        let resources = workspace.path().join("resources");
+        fs::create_dir(&resources).unwrap();
+        let refused = workspace.path().join("refused.rhythm-backup");
+        assert_eq!(
+            create(&refused, &snapshot, &resources, "test".into(), schema, 0).unwrap_err(),
+            expected,
+            "{change}"
+        );
+        assert!(!refused.exists());
+        let archive = workspace.path().join("unchecked.rhythm-backup");
+        unchecked_archive(&archive, &snapshot, schema);
+        assert_eq!(inspect(&archive).unwrap_err(), expected, "{change}");
+    }
+}
+
+/// A profile at `path` that syncs as device `name` under `epoch`, with a
+/// history of a server: a cursor, a shadow, a conflict.
+fn syncing_profile(path: &Path, name: &str, epoch: &str) -> (crate::storage::Store, String) {
+    use crate::storage::device_sync::SyncState;
+    let store = crate::storage::Store::open(path).unwrap();
+    assert!(store
+        .device_sync_pair("https://sync.test", "space", epoch, name)
+        .unwrap());
+    store
+        .device_sync_change_state(SyncState::Off, SyncState::On)
+        .unwrap()
+        .unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute_batch(
+            "UPDATE device_sync_config SET cursor=5,last_error='Offline';
+             INSERT INTO device_sync_shadow(type,key,deleted,body,rev) VALUES('task','[\"x\"]',1,NULL,3);
+             INSERT INTO device_sync_conflicts(type,key,field,mine,kept,rev)
+               VALUES('task','[\"x\"]','title','\"a\"','\"b\"',3);",
+        )
+        .unwrap();
+    let id = connection
+        .query_row("SELECT device_id FROM device_sync_device", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    (store, id)
+}
+
+/// `(state, origin, epoch, cursor, last_error, device id, name)` of a file.
+type Sync = (
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn device_sync_of(path: &Path) -> Sync {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .query_row(
+            "SELECT c.state,c.origin,c.epoch,c.cursor,c.last_error,d.device_id,d.name
+               FROM device_sync_config c LEFT JOIN device_sync_device d ON d.id=1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .unwrap()
+}
+
+fn server_history(path: &Path) -> i64 {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .query_row(
+            "SELECT (SELECT count(*) FROM device_sync_shadow)+(SELECT count(*) FROM device_sync_dirty)
+                   +(SELECT count(*) FROM device_sync_parked)+(SELECT count(*) FROM device_sync_conflicts)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// PHASE5-PLAN §2.8, I12: a backup of another device restores as this
+/// device: this device's id, name and pairing, the cursor at 0, nothing of
+/// the backup's server history, and `choose` already in the installed file,
+/// before any store opens it, so a crash before the next open still sends
+/// nothing until the person chooses.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_restored_backup_of_another_device_opens_as_this_device_waiting_for_a_choice() {
+    use crate::storage::device_sync::SyncState;
+    let workspace = tempfile::tempdir().unwrap();
+    let other_root = workspace.path().join("other");
+    fs::create_dir(&other_root).unwrap();
+    let (other, other_id) =
+        syncing_profile(&other_root.join("rhythm.sqlite3"), "다른 기기", "epoch-old");
+    let snapshot = workspace.path().join("other.sqlite3");
+    other.backup_to(&snapshot).unwrap();
+    let (schema, documents) = other.backup_summary().unwrap();
+    drop(other);
+    let resources = workspace.path().join("resources");
+    fs::create_dir(&resources).unwrap();
+    let archive = workspace.path().join("other.rhythm-backup");
+    create(
+        &archive,
+        &snapshot,
+        &resources,
+        "test".into(),
+        schema,
+        documents,
+    )
+    .unwrap();
+
+    // This device syncs too, and its store is open while the restore is
+    // staged, as in the app.
+    let target = workspace.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let (live, this_id) = syncing_profile(&target.join("rhythm.sqlite3"), "이 기기", "epoch-now");
+    assert_ne!(this_id, other_id);
+    let cancellation = BackupCancellation(AtomicU8::new(CANCELLABLE));
+    stage_restore(&target, &archive, &cancellation).unwrap();
+    drop(live);
+    let journal: RestoreJournal =
+        serde_json::from_slice(&fs::read(target.join(JOURNAL)).unwrap()).unwrap();
+    assert!(journal.device_sync.is_none(), "the staged file holds it");
+    let outcome = recover_pending_restore(&target).unwrap().unwrap();
+    assert_eq!(outcome.device_sync, None);
+
+    let restored = target.join("rhythm.sqlite3");
+    assert_eq!(
+        device_sync_of(&restored),
+        (
+            "choose".into(),
+            Some("https://sync.test".into()),
+            Some("epoch-now".into()),
+            0,
+            None,
+            Some(this_id.clone()),
+            Some("이 기기".into()),
+        )
+    );
+    assert_eq!(server_history(&restored), 0);
+    let store = crate::storage::Store::open(&restored).unwrap();
+    assert_eq!(store.device_sync_state().unwrap(), SyncState::Choose);
+    assert!(!store.device_sync_config().unwrap().server_restored());
+}
+
+/// A backup from before device sync (055, here Rhythm 2.x at 42) has no
+/// table to keep this device's sync in: the journal carries it, the file
+/// opens with sync off, and the store takes it once the tables are made.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_backup_from_before_device_sync_keeps_this_devices_pairing_through_the_journal() {
+    use crate::storage::device_sync::SyncState;
+    use crate::storage::{Store, MIGRATIONS};
+    let workspace = tempfile::tempdir().unwrap();
+    let snapshot = workspace.path().join("rhythm-2.sqlite3");
+    let connection = rusqlite::Connection::open(&snapshot).unwrap();
+    for migration in &MIGRATIONS[..42] {
+        connection.execute_batch(migration).unwrap();
+    }
+    drop(connection);
+    let resources = workspace.path().join("resources");
+    fs::create_dir(&resources).unwrap();
+    let archive = workspace.path().join("rhythm-2.rhythm-backup");
+    create(&archive, &snapshot, &resources, "test".into(), 42, 0).unwrap();
+
+    let target = workspace.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let (live, this_id) = syncing_profile(&target.join("rhythm.sqlite3"), "이 기기", "epoch-now");
+    let cancellation = BackupCancellation(AtomicU8::new(CANCELLABLE));
+    stage_restore(&target, &archive, &cancellation).unwrap();
+    drop(live);
+    let journal: RestoreJournal =
+        serde_json::from_slice(&fs::read(target.join(JOURNAL)).unwrap()).unwrap();
+    let carried = journal.device_sync.unwrap();
+    assert_eq!(
+        carried
+            .device
+            .as_ref()
+            .map(|device| device.device_id.as_str()),
+        Some(this_id.as_str())
+    );
+    assert_eq!(carried.state(), SyncState::Choose);
+    let outcome = recover_pending_restore(&target).unwrap().unwrap();
+    assert_eq!(outcome.device_sync.as_ref(), Some(&carried));
+
+    let restored = target.join("rhythm.sqlite3");
+    let store = Store::open(&restored).unwrap();
+    // Opened alone (a crash before the store took it), sync is off: nothing
+    // is sent either.
+    assert_eq!(store.device_sync_state().unwrap(), SyncState::Off);
+    store.device_sync_restored(&carried).unwrap();
+    assert_eq!(store.device_sync_state().unwrap(), SyncState::Choose);
+    drop(store);
+    assert_eq!(
+        device_sync_of(&restored),
+        (
+            "choose".into(),
+            Some("https://sync.test".into()),
+            Some("epoch-now".into()),
+            0,
+            None,
+            Some(this_id),
+            Some("이 기기".into()),
+        )
+    );
+    let triggers: i64 = rusqlite::Connection::open(&restored)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'device_sync_mark_%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(triggers > 0, "a device waiting to choose marks its changes");
 }

@@ -1,5 +1,7 @@
-// Stages the pinned upstream llama.cpp build for the host into
-// src-tauri/binaries/llama/<variant>/, which Tauri bundles as resources.
+// Stages the pinned upstream llama.cpp build for the host (macOS arm64, Windows
+// x64, Linux x86_64) into src-tauri/binaries/llama/<variant>/, which Tauri
+// bundles as resources. On Linux arm64 it stages the server's build: the
+// shared embedding of a server with accounts runs it (PHASE8-PLAN §2.7).
 // Archives are downloaded once into target/llama-cache/ and must match the
 // size and SHA-256 recorded in scripts/llama-cpp.json before anything is used.
 import { spawnSync } from 'node:child_process';
@@ -10,14 +12,22 @@ import { pathToFileURL } from 'node:url';
 import { sha256Hex } from './release-common.mjs';
 
 const pinned = JSON.parse(readFileSync(new URL('./llama-cpp.json', import.meta.url), 'utf8'));
-// macOS ships one build (Metal with CPU fallback); Windows ships the CPU build.
-const hostVariants = { 'darwin-arm64': ['metal'], 'win32-x64': ['cpu'] };
+// macOS ships one build (Metal with CPU fallback); Windows and Linux ship the
+// CPU build. A variant names the folder under src-tauri/binaries/llama/.
+const hostVariants = { 'darwin-arm64': ['metal'], 'win32-x64': ['cpu'], 'linux-x64': ['cpu'], 'linux-arm64': ['cpu'] };
+// The pin of a host's variant in llama-cpp.json: Linux's CPU builds are their
+// own archives beside the Windows one, x86_64 (`linux-cpu`) and arm64
+// (`linux-arm64-cpu`, the server's).
+const pinName = (platform, arch, variant) => {
+  if (platform !== 'linux') return variant;
+  return arch === 'arm64' ? `linux-arm64-${variant}` : `linux-${variant}`;
+};
 // Windows llama.cpp DLLs import the VC runtime, which is not in the archives.
 const vcRuntime = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'];
 
 export function variantsFor(platform, arch) {
   const variants = hostVariants[`${platform}-${arch}`];
-  if (!variants) throw new Error('llama.cpp staging supports macOS Apple Silicon and Windows 11 x64.');
+  if (!variants) throw new Error('llama.cpp staging supports macOS Apple Silicon, Windows 11 x64, Linux x86_64 and Linux arm64 (the server).');
   return variants;
 }
 
@@ -72,7 +82,8 @@ async function download(url, destination, { bytes, sha256: expected }, fetchImpl
   }
 }
 
-// System tar: bsdtar on macOS and in System32 on Windows reads both formats.
+// System tar: bsdtar on macOS and in System32 on Windows reads both formats;
+// Linux's archive is a tar.gz, which GNU tar reads.
 // On Windows, PATH may put Git's GNU tar first, which cannot read zip files.
 function systemExtract(archive, directory, platform, run) {
   const tar = platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
@@ -95,6 +106,28 @@ function macLibraries(directory, run) {
     }
   }
   return [...needed].sort();
+}
+
+// The archive's shared libraries llama-server loads (ELF NEEDED entries, found
+// through its $ORIGIN runpath), followed transitively; system libraries are not
+// in the archive and stay the system's. Symlinks (libX.so.0 -> libX.so.0.Y.Z)
+// become regular files under the name the loader asks for. ggml also loads the
+// CPU-variant libraries at runtime, picking the best one for the processor
+// (x86_64 names them by microarchitecture, arm64 by ISA level: armv8.2_2).
+function linuxLibraries(directory, run, readdir) {
+  const needed = new Set();
+  const pending = ['llama-server'];
+  while (pending.length) {
+    const output = run('readelf', ['-d', join(directory, pending.pop())], true).stdout;
+    for (const [, name] of output.matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g)) {
+      if (!needed.has(name) && existsSync(join(directory, name))) {
+        needed.add(name);
+        pending.push(name);
+      }
+    }
+  }
+  const cpu = readdir(directory).filter((name) => /^libggml-cpu-[\w.-]+\.so$/.test(name));
+  return [...new Set([...needed, ...cpu])].sort();
 }
 
 // ggml loads its CPU-variant DLLs at runtime, so keep every DLL except the
@@ -121,7 +154,7 @@ export async function stageLlama({ cwd = process.cwd(), platform = process.platf
   // Remove earlier variants and builds so the bundle holds exactly this pin.
   rmSync(output, { recursive: true, force: true });
   for (const variant of variants) {
-    const pin = pins.assets[variant];
+    const pin = pins.assets[pinName(platform, arch, variant)];
     const archive = join(cache, pin.file);
     if (existsSync(archive) && sha256(archive) !== pin.sha256) rmSync(archive);
     if (!existsSync(archive)) {
@@ -132,9 +165,11 @@ export async function stageLlama({ cwd = process.cwd(), platform = process.platf
     rmSync(unpacked, { recursive: true, force: true });
     mkdirSync(unpacked);
     extract(archive, unpacked, platform, run);
-    // The macOS archive has one top-level folder; the Windows ones are flat.
-    const root = platform === 'darwin' ? join(unpacked, `llama-${pins.build}`) : unpacked;
-    const names = platform === 'darwin' ? ['llama-server', 'LICENSE', ...macLibraries(root, run)] : windowsFiles(root, readdir);
+    // The macOS and Linux archives have one top-level folder; the Windows ones are flat.
+    const root = platform === 'win32' ? unpacked : join(unpacked, `llama-${pins.build}`);
+    const names = platform === 'darwin' ? ['llama-server', 'LICENSE', ...macLibraries(root, run)]
+      : platform === 'linux' ? ['llama-server', 'LICENSE', ...linuxLibraries(root, run, readdir)]
+        : windowsFiles(root, readdir);
     const destination = join(output, variant);
     mkdirSync(destination, { recursive: true });
     for (const name of names) copy(join(root, name), join(destination, name));

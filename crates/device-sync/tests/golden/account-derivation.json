@@ -1,0 +1,28 @@
+{
+ "current": {
+  "password": "비밀번호 correct horse",
+  "salt": "000102030405060708090a0b0c0d0e0f",
+  "kdf": {
+   "alg": "argon2id",
+   "m": 65536,
+   "p": 1,
+   "t": 3
+  },
+  "auth": "8a4052390e71d5b3695bfb23b34899b08308c376372cf7587c545f9814cf632a",
+  "unlock": "f1905fd6e36a538598d4cb614a81a8884a1b7d10459e94ffa6d16777903543d5"
+ },
+ "small": {
+  "password": "hunter2",
+  "salt": "000102030405060708090a0b0c0d0e0f",
+  "kdf": {
+   "alg": "argon2id",
+   "m": 64,
+   "p": 1,
+   "t": 1
+  },
+  "auth": "1c7c7b593bfe46073cc63943cae91260216da737c43040b822e369015ec844a5",
+  "unlock": "32721748482d9c72bbbad16dbc54c393bdaa48ec8b2b272497d950a497cbed1d"
+ },
+ "key": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+ "key_commit": "b53d1fd8c1dc76cb2ef0c76ae98214f5cd06898ffdf496e24f80ca0dca1e14ef"
+}

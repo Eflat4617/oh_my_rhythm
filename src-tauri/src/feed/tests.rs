@@ -471,7 +471,7 @@ async fn an_offline_feed_is_recorded_quietly_and_retried_soon() {
     assert_eq!(status.result.as_deref(), Some("offline"));
     assert_eq!(status.checked_at, None);
     let next = controller.next.lock().unwrap().unwrap();
-    assert!(next <= Instant::now() + RETRY);
+    assert!(next.at <= Instant::now() + RETRY);
 
     fake.fail(
         &format!("{BASE}manifest.json"),
@@ -479,7 +479,174 @@ async fn an_offline_feed_is_recorded_quietly_and_retried_soon() {
     );
     run(&controller, &store, directory.path(), &fake).await;
     let next = controller.next.lock().unwrap().unwrap();
-    assert!(next > Instant::now() + Duration::from_secs(19 * 60));
+    assert!(next.at > Instant::now() + Duration::from_secs(19 * 60));
+}
+
+#[test]
+fn the_wall_clock_says_a_sync_is_due_only_where_it_counts() {
+    let next = Next::after(INTERVAL);
+    let now = Instant::now();
+    let wall = SystemTime::now();
+    // A phone that slept 40 minutes: its monotonic clock barely moved, the wall clock did.
+    let slept = wall + Duration::from_secs(40 * 60);
+    assert!(!next.reached(now, wall, true));
+    assert!(next.reached(now, slept, true));
+    // The desktop keeps the monotonic clock alone, as before.
+    assert!(!next.reached(now, slept, false));
+    assert!(next.reached(now + INTERVAL, wall, false));
+    assert_eq!(WALL_CLOCK_COUNTS, cfg!(target_os = "android"));
+}
+
+// ---- The development feed of the Android background check (`check.rs`, B33) ----
+
+/// Where the committed check feed lives: `v1/` has one notice of 학부 학사공지, `v2/` the same
+/// snapshot and a segment with a new notice. `scripts/android-app-check.mjs --scenario
+/// background` serves `v1`, then `v2` once the app is in the background.
+const CHECK_FEED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../scripts/fixtures/check-feed"
+);
+const CHECK_BOARD: &str = "sogang-academic";
+const CHECK_FIRST: &str = "백그라운드 확인 — 먼저 있던 공지";
+const CHECK_NEW: &str = "백그라운드 확인 — 새 공지";
+
+fn check_notice(id: &str, title: &str) -> Record {
+    let Record::Notice(mut notice) = notice_on(CHECK_BOARD, id, title) else {
+        unreachable!()
+    };
+    notice.published_at = "2026-11-25".into();
+    notice.first_seen_at = "2026-11-25T00:00:00.000Z".into();
+    notice.revised_at = "2026-11-25T00:00:00.000Z".into();
+    Record::Notice(notice)
+}
+
+/// The check feed's two versions, published to a fake under each version's folder name.
+fn check_feed() -> Fake {
+    let fake = Fake::default();
+    for version in ["v1", "v2"] {
+        let feed = Feed {
+            fake: &fake,
+            base: format!("{version}/"),
+        };
+        let snapshot = Snapshot {
+            through_seq: 1,
+            records: feed.records(
+                "snapshots/1.jsonl.zst",
+                &[(1, check_notice("check-1", CHECK_FIRST))],
+            ),
+            vectors: None,
+        };
+        let segments = match version {
+            "v1" => vec![],
+            _ => vec![segment(
+                &feed,
+                2,
+                2,
+                &[(2, check_notice("check-2", CHECK_NEW))],
+            )],
+        };
+        let mut manifest = manifest(
+            if version == "v1" {
+                "2026-11-25T00:00:00.000Z"
+            } else {
+                "2026-11-25T00:30:00.000Z"
+            },
+            snapshot,
+            segments,
+        );
+        manifest.boards = vec![BoardHealth {
+            source_id: CHECK_BOARD.into(),
+            last_success_at: Some("2026-11-25T00:00:00.000Z".into()),
+            consecutive_failures: 0,
+            history_complete: true,
+        }];
+        feed.publish(&manifest, &signer());
+    }
+    fake
+}
+
+#[test]
+#[ignore = "writes scripts/fixtures/check-feed; run it when the feed format or the check's notices change"]
+fn write_check_feed() {
+    let fake = check_feed();
+    let files = fake.files.lock().unwrap();
+    for (path, bytes) in files.iter() {
+        let target = Path::new(CHECK_FEED).join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, bytes.as_ref().unwrap()).unwrap();
+    }
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_committed_check_feed_verifies_with_the_test_key_and_brings_one_new_notice() {
+    // The development feed trusts RFC 8032's first test key, the key these tests sign with.
+    assert_eq!(signer().public_key(), check::KEY);
+    let (directory, store) = store();
+    store
+        .lock()
+        .unwrap()
+        .catalog(&[definition(CHECK_BOARD)])
+        .unwrap();
+    let base = transport::Base::loopback(7830);
+    let serve = |version: &str| {
+        let fake = Fake::default();
+        for path in [
+            "manifest.json",
+            "manifest.json.sig",
+            "snapshots/1.jsonl.zst",
+            "segments/run-2-2.jsonl.zst",
+        ] {
+            if let Ok(bytes) = std::fs::read(Path::new(CHECK_FEED).join(version).join(path)) {
+                fake.put(&format!("{}{path}", base.as_str()), bytes);
+            }
+        }
+        fake
+    };
+    let controller = Controller::default();
+    let run = |fake: Fake| {
+        let controller = &controller;
+        let store = &store;
+        let root = directory.path().to_owned();
+        let base = base.clone();
+        async move {
+            controller
+                .run_from(
+                    store,
+                    &root,
+                    &fake,
+                    &[check::KEY],
+                    Some(base),
+                    Duration::from_secs(60),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    assert!(run(serve("v1")).await);
+    assert_eq!(status(&store).result.as_deref(), Some("ok"));
+    assert_eq!(titles(&store), vec![CHECK_FIRST.to_owned()]);
+    assert!(run(serve("v2")).await);
+    assert_eq!(status(&store).result.as_deref(), Some("ok"));
+    // `titles` sorts them.
+    assert_eq!(
+        titles(&store),
+        vec![CHECK_FIRST.to_owned(), CHECK_NEW.to_owned()]
+    );
+    // The production key does not take it.
+    let refused = Controller::default();
+    refused
+        .run_from(
+            &store,
+            directory.path(),
+            &serve("v2"),
+            &TRUSTED_KEYS,
+            Some(base),
+            INTERVAL,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status(&store).result.as_deref(), Some("failed"));
 }
 
 #[test]

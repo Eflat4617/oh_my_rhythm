@@ -4,10 +4,10 @@
 //! tried again on a later pass while its todo is still ahead. A reserved
 //! reminder whose handoff fails is never sent again.
 use super::scheduler::{lock_store, NotificationState};
+use crate::host::SharedHost;
 use crate::{archive::sync::SharedStore, storage::calendar::DueReminder};
 use chrono::NaiveDate;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
 
 #[cfg(any(windows, test))]
@@ -16,19 +16,25 @@ pub(crate) fn token_prefix() -> &'static str {
         .reminder_prefix
         .as_str()
 }
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "android",
+    all(target_os = "linux", feature = "app")
+))]
 const UNCERTAIN: &str = "할 일 알림 전달 결과를 확인하지 못했습니다. 자동 재전송하지 않습니다.";
 
 pub(super) async fn deliver(
     store: &SharedStore,
-    app: &AppHandle,
+    app: &SharedHost,
     notifications: &mut NotificationState,
     stop: &watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let now = chrono::Local::now().naive_local();
-    let (due, clock) = {
+    let (now, due, clock) = {
         let store = lock_store(store)?;
+        let now = store.planner_now();
         (
+            now,
             store.calendar_due_reminders(now)?,
             store.settings()?.clock_format,
         )
@@ -53,7 +59,7 @@ pub(super) async fn deliver(
             let store = lock_store(store)?;
             let prepared = super::windows_notification::prepare_reminder(&title, &body, &token)?;
             if store
-                .calendar_reminder_reserve(reminder.todo_id, &token, now)?
+                .calendar_reminder_reserve(&reminder.todo_id, &token, now)?
                 .is_none()
             {
                 continue;
@@ -64,7 +70,7 @@ pub(super) async fn deliver(
         #[cfg(target_os = "macos")]
         {
             let Some(reminder) =
-                lock_store(store)?.calendar_reminder_reserve(reminder.todo_id, &token, now)?
+                lock_store(store)?.calendar_reminder_reserve(&reminder.todo_id, &token, now)?
             else {
                 continue;
             };
@@ -112,7 +118,53 @@ pub(super) async fn deliver(
                 }
             });
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        // A reminder the OS did not hold (it became due before it could be
+        // scheduled, `proactive::android`): sent now, with a one-use token.
+        #[cfg(target_os = "android")]
+        {
+            let _ = app;
+            let Some(reminder) =
+                lock_store(store)?.calendar_reminder_reserve(&reminder.todo_id, &token, now)?
+            else {
+                continue;
+            };
+            let (title, body) = text(&reminder, &clock);
+            super::notifier_android::show(
+                super::notifier_android::Channel::Planner,
+                &title,
+                &body,
+                "todo-token",
+                &token,
+            )
+            .await
+            .map_err(|_| UNCERTAIN.to_string())?;
+        }
+        // While the app runs (DECISIONS D79); a click brings the token back
+        // (`Scheduler::handle_linux_click`).
+        #[cfg(all(target_os = "linux", feature = "app"))]
+        {
+            let _ = app;
+            let Some(reminder) =
+                lock_store(store)?.calendar_reminder_reserve(&reminder.todo_id, &token, now)?
+            else {
+                continue;
+            };
+            let (title, body) = text(&reminder, &clock);
+            super::notifier_linux::show(super::notifier_linux::Message::todo(
+                &reminder.todo_id,
+                title,
+                body,
+                token,
+            ))
+            .await
+            .map_err(|_| UNCERTAIN.to_string())?;
+        }
+        #[cfg(not(any(
+            windows,
+            target_os = "macos",
+            target_os = "android",
+            all(target_os = "linux", feature = "app")
+        )))]
         {
             let _ = (app, &reminder, &clock, token);
             return Ok(());
@@ -126,7 +178,7 @@ pub(super) async fn deliver(
 /// window that subscribes later.
 pub(super) fn activate(
     store: &SharedStore,
-    app: &AppHandle,
+    app: &SharedHost,
     pending: &Mutex<Option<String>>,
     token: &str,
 ) -> Result<bool, String> {
@@ -138,7 +190,7 @@ pub(super) fn activate(
         .map_err(|_| "할 일 알림 이동 정보를 저장할 수 없습니다.")? = Some(day.clone());
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        if let Err(error) = crate::core::lifecycle::show_main_window(&handle) {
+        if let Err(error) = handle.show_main_window() {
             eprintln!("Lifecycle: 알림 창 복원 실패: {error}");
         }
     })
@@ -159,7 +211,7 @@ pub(crate) fn token_from_uri(uri: &str) -> Option<&str> {
 }
 
 /// Title and body in the user's 12/24-hour format, like the calendar shows them.
-fn text(reminder: &DueReminder, clock: &str) -> (String, String) {
+pub(super) fn text(reminder: &DueReminder, clock: &str) -> (String, String) {
     let day = NaiveDate::parse_from_str(&reminder.day, "%Y-%m-%d")
         .map(|day| day.format("%-m월 %-d일").to_string())
         .unwrap_or_else(|_| reminder.day.clone());
@@ -170,7 +222,7 @@ fn text(reminder: &DueReminder, clock: &str) -> (String, String) {
     ("할 일 알림".into(), format!("{}\n{when}", reminder.title))
 }
 /// Mirrors `wallTime` in `src/lib/archive-format.ts`.
-fn wall_time(time: &str, clock: &str) -> String {
+pub(super) fn wall_time(time: &str, clock: &str) -> String {
     if clock == "24h" {
         return time.to_owned();
     }
@@ -195,7 +247,7 @@ mod tests {
 
     fn reminder(time: Option<&str>) -> DueReminder {
         DueReminder {
-            todo_id: 1,
+            todo_id: "0193a8f2-6c1e-7b41-9a2e-1f1d6a0b3c55".into(),
             title: "보고서 제출".into(),
             day: "2026-11-05".into(),
             time: time.map(Into::into),

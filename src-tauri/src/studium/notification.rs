@@ -1,6 +1,7 @@
 //! Session-owned seat alerts. Candidates and seat data stay in memory; Store
 //! owns the small rule/latch, rate reservation and one-use activation ledger.
 use super::{controller::Controller, model::AlertCandidate, rooms};
+use crate::host::SharedHost;
 use crate::{archive::sync::SharedStore, operation_gate::AdmissionGate};
 #[cfg(any(target_os = "macos", test))]
 use std::time::Duration;
@@ -11,7 +12,6 @@ use std::{
         Arc, Mutex, Weak,
     },
 };
-use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
 #[cfg(any(windows, test))]
@@ -65,7 +65,7 @@ pub(crate) struct Notifications {
     store: SharedStore,
     controller: Weak<Controller>,
     gate: Arc<AdmissionGate>,
-    app: Option<AppHandle>,
+    app: Option<SharedHost>,
     control: Mutex<Option<Arc<Run>>>,
     memory: Mutex<Memory>,
     wake: Notify,
@@ -80,7 +80,7 @@ impl Notifications {
         store: SharedStore,
         controller: Weak<Controller>,
         gate: Arc<AdmissionGate>,
-        app: AppHandle,
+        app: SharedHost,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -129,7 +129,7 @@ impl Notifications {
                 runtime.spawn(task);
             }
             Err(_) => {
-                tauri::async_runtime::spawn(task);
+                crate::runtime::spawn(task);
             }
         }
         Ok(())
@@ -434,7 +434,65 @@ impl Notifications {
             });
             Ok(())
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        // While the app lives (DECISIONS D59). Reserved under Store like
+        // the other platforms, shown after the lock is released; a tap
+        // brings the one-use token back (`handle_android_activation`).
+        #[cfg(target_os = "android")]
+        {
+            let _ = responses;
+            let (title, body) = text(&candidate)?;
+            {
+                let store = self.store.lock().map_err(|_| "좌석 알림 설정 잠금 오류")?;
+                if !self.current(run, &candidate)?
+                    || !store.studium_alert_reserve(&candidate, &token)?
+                {
+                    return Ok(());
+                }
+            }
+            crate::proactive::android_show(
+                crate::proactive::AndroidChannel::Studium,
+                &title,
+                &body,
+                "seat",
+                &token,
+            )
+            .await
+            .map_err(|_| {
+                "좌석 알림 전달 결과를 확인하지 못했습니다. 자동 재전송하지 않습니다.".into()
+            })
+        }
+        // While the app runs (DECISIONS D79). Reserved under Store like the
+        // other platforms, shown after the lock is released; a click brings
+        // the one-use token back (`handle_linux_activation`).
+        #[cfg(all(target_os = "linux", feature = "app"))]
+        {
+            let _ = responses;
+            let (title, body) = text(&candidate)?;
+            {
+                let store = self.store.lock().map_err(|_| "좌석 알림 설정 잠금 오류")?;
+                if !self.current(run, &candidate)?
+                    || !store.studium_alert_reserve(&candidate, &token)?
+                {
+                    return Ok(());
+                }
+            }
+            crate::proactive::linux_show(crate::proactive::LinuxMessage::seat(
+                &candidate.room_id,
+                title,
+                body,
+                token,
+            ))
+            .await
+            .map_err(|_| {
+                "좌석 알림 전달 결과를 확인하지 못했습니다. 자동 재전송하지 않습니다.".into()
+            })
+        }
+        #[cfg(not(any(
+            windows,
+            target_os = "macos",
+            target_os = "android",
+            all(target_os = "linux", feature = "app")
+        )))]
         {
             let _ = (candidate, responses, token);
             Err("이 운영체제에서는 좌석 알림을 사용할 수 없습니다.".into())
@@ -456,6 +514,36 @@ impl Notifications {
         let Some(token) = token_from_uri(uri) else {
             return Ok(false);
         };
+        let run = self
+            .control
+            .lock()
+            .map_err(|_| "좌석 알림 잠금 오류")?
+            .clone();
+        let Some(run) = run else {
+            return Ok(false);
+        };
+        self.activate(&run, token).await
+    }
+
+    /// A tapped Android seat alert (`proactive::notifier_android`): its token,
+    /// while the session that sent it still runs.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn handle_android_activation(&self, token: &str) -> Result<bool, String> {
+        let run = self
+            .control
+            .lock()
+            .map_err(|_| "좌석 알림 잠금 오류")?
+            .clone();
+        let Some(run) = run else {
+            return Ok(false);
+        };
+        self.activate(&run, token).await
+    }
+
+    /// A clicked Linux seat alert (`proactive::notifier_linux`): its token,
+    /// while the session that sent it still runs.
+    #[cfg(all(target_os = "linux", feature = "app"))]
+    pub(crate) async fn handle_linux_activation(&self, token: &str) -> Result<bool, String> {
         let run = self
             .control
             .lock()
@@ -508,7 +596,7 @@ impl Notifications {
                 if run.cancel.load(Ordering::Acquire) {
                     return;
                 }
-                if let Err(error) = crate::core::lifecycle::show_main_window(&handle) {
+                if let Err(error) = handle.show_main_window() {
                     eprintln!("Studium: 알림 창 복원 실패: {error}");
                 }
             })

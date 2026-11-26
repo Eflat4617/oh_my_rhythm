@@ -135,6 +135,19 @@ const DUPLICATE_MIN_SCORE: f32 = 0.97;
 /// change keeps working in apps not yet updated (user decision, #177 PR 5).
 /// Its vectors are comparable with the local GGUF's (#170).
 pub const FEED_MODEL: &str = "@cf/qwen/qwen3-embedding-0.6b";
+/// SHA-256 of the catalog's pinned embedding model: the model of the classes
+/// an account's server sends (`crates/sync-server` reads the same catalog).
+fn pinned_embedding_sha() -> Option<String> {
+    static PINNED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PINNED
+        .get_or_init(|| {
+            crate::intelligence::models::catalog()
+                .into_iter()
+                .find(|entry| entry.kind == "embedding")
+                .map(|entry| entry.sha256)
+        })
+        .clone()
+}
 /// The latest revision of `d`.
 pub(super) const LATEST_REVISION: &str =
     "(SELECT MAX(r.id) FROM document_revisions r WHERE r.document_id=d.id)";
@@ -427,9 +440,11 @@ fn changed(count: usize) -> Result<(), String> {
 }
 
 /// Service name the retired remote engine stored its API key under, keyed by
-/// the normalized origin.
+/// the normalized origin. It follows this build's identifier, so the fork never
+/// deletes an item of the upstream Rhythm app. Migration 033 and every restore
+/// delete keys under this service: never store a new credential under it.
 #[cfg(all(not(test), any(target_os = "macos", windows)))]
-const RETIRED_REMOTE_KEY_SERVICE: &str = "io.github.hiyabye.rhythm.remote-ai";
+const RETIRED_REMOTE_KEY_SERVICE: &str = "io.github.eflat4617.ohmyrhythm.remote-ai";
 
 /// Deletes the retired remote engine's API key (#226) while migration 033 can
 /// still read the saved origin. The key was only ever in the OS credential
@@ -748,7 +763,28 @@ impl Store {
         config_hash: &str,
         limit: u32,
     ) -> Result<Vec<(i64, i64)>, String> {
-        if !valid_hash(model_sha256) || !valid_hash(config_hash) {
+        self.embedding_candidates(Some(model_sha256), config_hash, limit)
+    }
+    /// A server core's candidates (PHASE8-PLAN §2.7): as
+    /// [`Store::ai_embedding_candidates`] for the model the shared embedding
+    /// runs, or, while the core has not heard which (`None`), the notices
+    /// with no classification under `config_hash` from any model.
+    #[cfg(feature = "headless")]
+    pub(crate) fn server_classification_candidates(
+        &self,
+        model_sha256: Option<&str>,
+        config_hash: &str,
+        limit: u32,
+    ) -> Result<Vec<(i64, i64)>, String> {
+        self.embedding_candidates(model_sha256, config_hash, limit)
+    }
+    fn embedding_candidates(
+        &self,
+        model_sha256: Option<&str>,
+        config_hash: &str,
+        limit: u32,
+    ) -> Result<Vec<(i64, i64)>, String> {
+        if !model_sha256.is_none_or(valid_hash) || !valid_hash(config_hash) {
             return Err("분류 모델 정보가 올바르지 않습니다.".into());
         }
         self.connection
@@ -761,7 +797,7 @@ impl Store {
                    AND NOT EXISTS(
                        SELECT 1 FROM notice_classifications c
                        WHERE c.document_id=d.id AND c.revision_id=r.id
-                         AND c.model_sha256=?1 AND c.config_hash=?2
+                         AND (?1 IS NULL OR c.model_sha256=?1) AND c.config_hash=?2
                    )
                    AND {NOT_TRASHED}
                  ORDER BY r.collected_at DESC,r.id DESC LIMIT ?3",
@@ -881,12 +917,62 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-    /// The values `classification_join` binds for the installed local model.
+    /// Saves a class the server's shared embedding gave (PHASE8-PLAN §2.7)
+    /// as the only one of its revision under its config hash: a server's
+    /// core keeps one model's class per notice, the one its `course_notice`
+    /// carries. Another model's row there goes (a new pin).
+    #[cfg(feature = "headless")]
+    pub(crate) fn server_save_classification(
+        &self,
+        value: &ClassificationWrite<'_>,
+    ) -> Result<(), String> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM notice_classifications
+                 WHERE document_id=?1 AND revision_id=?2 AND config_hash=?3 AND model_sha256<>?4",
+                params![
+                    value.document_id,
+                    value.revision_id,
+                    value.config_hash,
+                    value.model_sha256
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        self.ai_save_classification(value)?;
+        transaction.commit().map_err(|e| e.to_string())
+    }
+    /// The values `classification_join` binds for the classes this device
+    /// shows ([`Store::ai_classification_model_sha`]).
     pub(super) fn classification_scope(&self) -> Result<Vec<SqlValue>, String> {
-        let model = self.ai_embedding_model_sha()?;
+        let model = self.ai_classification_model_sha()?;
         Ok(classification_values(
             model.as_deref().map(|model| (model, config_hash())),
         ))
+    }
+    /// SHA-256 of the model whose classes a notice the feed did not describe
+    /// shows: the chosen embedding model while it is installed. A device that
+    /// never chose one and holds course notices from its account's server
+    /// (`course_notice`, docs/SYNC.md: their classes come under the catalog's
+    /// pinned model, the one the server runs) shows those, so a phone without
+    /// a local model sees them too. A profile without such a record, with no
+    /// server or not logged in, binds none, as before.
+    pub fn ai_classification_model_sha(&self) -> Result<Option<String>, String> {
+        if self.ai_preferences()?.embedding_model_id.is_some() {
+            return self.ai_embedding_model_sha();
+        }
+        let from_server: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM device_sync_parked WHERE type='course_notice')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(from_server.then(pinned_embedding_sha).flatten())
     }
     /// SHA-256 of the selected embedding model while it is installed; stored
     /// vectors and classifications are scoped by it.

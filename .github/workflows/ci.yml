@@ -26,6 +26,7 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       packaging: ${{ steps.classify.outputs.packaging }}
       worker: ${{ steps.classify.outputs.worker }}
+      android: ${{ steps.classify.outputs.android }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -181,3 +182,84 @@ jobs:
           # Keep child scripts on the CI host with its matching PowerShell modules.
           $env:RHYTHM_POWERSHELL = Join-Path $PSHOME 'pwsh.exe'
           npm run desktop:build
+
+  # The core without Tauri that a server runs (PHASE8-PLAN §2.1, headless
+  # feature): Linux only, so no frontend build and no llama.cpp staging (the
+  # real-server test runs in the macOS and Windows jobs). The last step fails
+  # if Tauri, GTK or WebKit enters its dependency tree.
+  headless:
+    name: Headless core (Linux, no Tauri)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked -p rhythm --no-default-features --features headless --all-targets -- -D warnings
+      - name: Run the core's tests without Tauri (no model weights)
+        run: cargo test --locked -p rhythm --no-default-features --features headless
+      # A server's core process (docs/SYNC.md "The accounts' cores"): its
+      # rhythm is the headless build when it is built alone.
+      - run: cargo clippy --locked -p rhythm-core-host --all-targets -- -D warnings
+      - run: cargo test --locked -p rhythm-core-host
+      - name: Check that no Tauri, GTK or WebKit crate is built
+        run: |
+          ! cargo tree --locked -p rhythm --no-default-features --features headless -e normal,build --prefix none \
+            | grep -Ei '^(tauri|wry|tao|gtk|gdk|webkit|javascriptcore|soup|glib|gio|gobject|cairo|pango|atk)[a-z0-9-]* v'
+      - name: Check the same of the core host
+        run: |
+          ! cargo tree --locked -p rhythm-core-host -e normal,build --prefix none \
+            | grep -Ei '^(tauri|wry|tao|gtk|gdk|webkit|javascriptcore|soup|glib|gio|gobject|cairo|pango|atk)[a-z0-9-]* v'
+      - name: The real supervisor and real cores on loopback (sync, then AI jobs)
+        run: |
+          cargo build --locked -p rhythm-sync-server -p rhythm-core-host
+          RHYTHM_SYNC_SERVER_BIN="$PWD/target/debug/rhythm-sync-server" \
+          RHYTHM_CORE_HOST_BIN="$PWD/target/debug/rhythm-core-host" \
+            cargo test --locked -p rhythm --no-default-features --features headless core_host_end_to_end -- --ignored --nocapture
+          RHYTHM_SYNC_SERVER_BIN="$PWD/target/debug/rhythm-sync-server" \
+          RHYTHM_CORE_HOST_BIN="$PWD/target/debug/rhythm-core-host" \
+            cargo test --locked -p rhythm --no-default-features --features headless ai_jobs_end_to_end -- --ignored --nocapture
+
+  # The Android app (docs/ANDROID.md): phones' Clippy and a debug APK, which is
+  # neither uploaded nor run; running it needs an emulator or a phone.
+  android:
+    name: Android (aarch64 Clippy and debug APK)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: npm ci
+      # Tauri embeds the built frontend at compile time.
+      - run: npm run build
+      # The runner's Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME).
+      - run: node scripts/android.mjs check --target aarch64
+      - name: Build the debug APK (not uploaded)
+        run: node scripts/android.mjs build --target aarch64

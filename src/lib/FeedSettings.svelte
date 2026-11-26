@@ -88,4 +88,7 @@
   .feed-failing { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; }
   .feed-failing li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .feed-failing :global(svg) { color: var(--danger); flex: none; }
+  /* The phone (PHASE6-PLAN §2.1–2.2): the small print two steps up. */
+  :global(:root[data-form=phone]) .feed-state { font-size: 14px; }
+  :global(:root[data-form=phone]) .feed-failing { font-size: 15px; }
 </style>

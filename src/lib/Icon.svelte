@@ -27,6 +27,15 @@
     plus: 'M12 5v14M5 12h14',
     calendar: 'M4 6h16v14H4V6Zm0 4h16M8 3v4m8-4v4',
     trash: 'M4 7h16M10 7V4h4v3m-8 0 1 13h10l1-13M10 11v6m4-6v6',
+    todos: 'M4 4h16v16H4V4Zm4 8.5 2.5 2.5L16 9.5',
+    filter: 'M4 5h16l-6 7.5V19l-4 2v-8.5L4 5Z',
+    clock: 'M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+    notes: 'M6 3h8l4 4v14H6V3Zm8 0v4h4M9 12h6M9 16h6',
+    // The phone shell's 더 보기 tab, back button, list chevron and sheet close (PHASE6-PLAN §2.1).
+    more: 'M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm7 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm7 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z',
+    back: 'm15 5-7 7 7 7',
+    chevron: 'm9 5 7 7-7 7',
+    close: 'M6 6l12 12M18 6 6 18',
   };
 </script>
 

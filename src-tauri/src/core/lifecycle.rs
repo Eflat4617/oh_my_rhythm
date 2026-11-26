@@ -2,16 +2,18 @@
 //! registration.
 //!
 //! Persistence is owned by `storage::proactive`. This module reads the two
-//! lifecycle preferences through [`LifecyclePreferences`], which `main.rs`
+//! lifecycle preferences through [`LifecyclePreferences`], which `lib.rs`
 //! implements over the store, so a settings save from another command is
 //! observed immediately instead of through a stale cache.
 //!
 //! Autostart registration is never performed during startup. It only changes
-//! through the explicit commands in `main.rs`, and every change is read back
+//! through the explicit commands in `lib.rs`, and every change is read back
 //! from the operating system before it is reported as successful.
 
 use serde::Serialize;
-use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, AppHandle, CloseRequestApi, Manager};
+#[cfg(desktop)]
+use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
+use tauri::{AppHandle, CloseRequestApi, Manager};
 
 /// Label of the single application window declared in `tauri.conf.json`.
 pub const MAIN_WINDOW: &str = "main";
@@ -20,13 +22,15 @@ pub const AUTOSTART_ARG: &str = "--autostart";
 /// Manual debugging/launch flag for a hidden start. Login launches decide
 /// visibility from the persisted `start_hidden` preference instead.
 pub const HIDDEN_ARG: &str = "--hidden";
-/// Bundle identifier of the distributed application.
-const PRODUCTION_IDENTIFIER: &str = "io.github.hiyabye.rhythm";
-/// Login entry already created by every released build.
+/// Bundle identifier of the upstream Rhythm app (Hiyabye/Rhythm). This fork
+/// ships its own identifier (`tauri.conf.json`), which is never this one.
+const UPSTREAM_IDENTIFIER: &str = "io.github.hiyabye.rhythm";
+/// Login entry every released upstream Rhythm build created.
 ///
 /// macOS names the LaunchAgent file and label after it; Windows names the
-/// per-user `Run` value after it. Production builds keep writing exactly this
-/// entry, so an installed app keeps its login registration across upgrades.
+/// per-user `Run` value after it. Only the upstream identifier maps to it, so
+/// this fork can never read, replace or delete an installed upstream app's
+/// login registration.
 #[cfg(not(windows))]
 const LEGACY_AUTOSTART_NAME: &str = "Rhythm";
 #[cfg(windows)]
@@ -34,13 +38,13 @@ const LEGACY_AUTOSTART_NAME: &str = "Rhythm.io.github.hiyabye.rhythm";
 
 /// Login registration name for the build with `identifier`.
 ///
-/// Only the production identifier owns the historical entry. Every other
-/// identifier (a `.validation` build, a test identifier) gets its own entry
-/// named after that identifier, so it can never read, replace or delete the
-/// installed app's registration. The name ends up in a LaunchAgent file name
+/// Only the upstream identifier owns the historical entry. Every other
+/// identifier (this fork, a `.validation` build, a test identifier) gets its
+/// own entry named after that identifier, so it can never read, replace or
+/// delete another installed app's registration. The name ends up in a LaunchAgent file name
 /// or a registry value name, so it keeps only ASCII alphanumerics, `-` and `.`.
 pub fn autostart_name(identifier: &str) -> String {
-    if identifier == PRODUCTION_IDENTIFIER {
+    if identifier == UPSTREAM_IDENTIFIER {
         return LEGACY_AUTOSTART_NAME.into();
     }
     let cleaned: String = identifier
@@ -150,7 +154,77 @@ pub(crate) fn restore_autostart(
 ///
 /// A failure is reported to the caller; the application continues without a
 /// tray, and close-to-background is then refused by the command layer.
+#[cfg(all(desktop, not(target_os = "linux")))]
 pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+    if !crate::platform_support::NATIVE_FEATURES {
+        return Err(tauri::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            crate::platform_support::TRAY_UNSUPPORTED,
+        )));
+    }
+    build_tray(app)
+}
+
+/// Linux's tray is a StatusNotifierItem (DECISIONS D80, `tray_linux`): made
+/// only when the AppIndicator library loads, and usable only while the
+/// desktop has a host to show it ([`tray_usable`]).
+#[cfg(target_os = "linux")]
+pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+    let _ = LINUX_IDENTIFIER.set(app.config().identifier.clone());
+    super::tray_linux::install(app, build_tray)
+}
+
+/// The identifier Linux's login entry and installed desktop entry are named
+/// after, kept at startup (`install_tray`) for the settings' answer.
+#[cfg(target_os = "linux")]
+static LINUX_IDENTIFIER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Whether the installed tray can restore a hidden window right now. Only
+/// Linux's can stop being usable: its host can come and go.
+#[cfg(not(target_os = "linux"))]
+pub fn tray_usable(installed: bool) -> bool {
+    installed
+}
+
+#[cfg(target_os = "linux")]
+pub fn tray_usable(installed: bool) -> bool {
+    installed && super::tray_linux::usable().is_ok()
+}
+
+/// [`tray_usable`] for deciding whether a launch starts hidden.
+#[cfg(not(target_os = "linux"))]
+pub fn tray_usable_at_launch(installed: bool, _hidden_login: bool) -> bool {
+    installed
+}
+
+/// A Linux login launch that would stay hidden first waits a few seconds for
+/// the panel, which can come up after the app at login.
+#[cfg(target_os = "linux")]
+pub fn tray_usable_at_launch(installed: bool, hidden_login: bool) -> bool {
+    if installed && hidden_login {
+        return super::tray_linux::wait_for_host(std::time::Duration::from_secs(5));
+    }
+    tray_usable(installed)
+}
+
+/// Linux's tray: usable now, or why not (`platform_capabilities`).
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_tray_usable() -> Result<(), &'static str> {
+    super::tray_linux::usable()
+}
+
+/// Linux's login startup: whether this run is the installed app that may
+/// turn it on (`platform_capabilities`).
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_autostart_usable() -> Result<(), &'static str> {
+    let identifier = LINUX_IDENTIFIER
+        .get()
+        .ok_or(crate::platform_support::LINUX_AUTOSTART_NOT_INSTALLED)?;
+    super::autostart_linux::current(identifier).map(|_| ())
+}
+
+#[cfg(desktop)]
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .text(TRAY_SHOW, "Rhythm 열기")
         .separator()
@@ -166,18 +240,27 @@ pub fn install_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            TRAY_SHOW => restore_main_window(app),
+            TRAY_SHOW => restore_from_tray(app),
             TRAY_QUIT => app.exit(0),
             _ => {}
         });
     #[cfg(target_os = "macos")]
     let builder = builder.icon_as_template(true);
+    // Linux hands the host the icon as a file: in this app's cache folder, not
+    // the runtime folder every tray-icon app shares (upstream Rhythm's icon
+    // has the same id).
+    #[cfg(target_os = "linux")]
+    let builder = match app.path().app_cache_dir() {
+        Ok(folder) => builder.temp_dir_path(folder.join("tray-icon")),
+        Err(_) => builder,
+    };
     builder.build(app)?;
     Ok(())
 }
 
 /// Replaces only the already-installed tray's menu/tooltip. It never installs
 /// a tray or changes the existing restore, quit or background policies.
+#[cfg(desktop)]
 pub(crate) fn update_studium_tray(
     app: &AppHandle,
     rows: &[String],
@@ -215,6 +298,25 @@ pub(crate) fn update_studium_tray(
     tray.set_tooltip(Some(tooltip))
 }
 
+/// A phone has no tray, so close-to-background stays refused there.
+#[cfg(mobile)]
+pub fn install_tray(_app: &AppHandle) -> tauri::Result<()> {
+    Err(tauri::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        crate::platform_support::TRAY_UNSUPPORTED,
+    )))
+}
+
+/// A phone has no tray to update.
+#[cfg(mobile)]
+pub(crate) fn update_studium_tray(
+    _app: &AppHandle,
+    _rows: &[String],
+    _tooltip: &str,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
 fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     app.get_webview_window(MAIN_WINDOW)
         .ok_or(tauri::Error::WindowNotFound)
@@ -232,6 +334,7 @@ pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
     }
     let window = main_window(app)?;
     window.show()?;
+    #[cfg(desktop)]
     window.unminimize()?;
     if let Err(error) = window.set_focus() {
         // The window is already visible; a focus failure is not a failed restore.
@@ -245,6 +348,7 @@ pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
 pub fn reveal_main_window(app: &AppHandle) -> tauri::Result<()> {
     let window = main_window(app)?;
     window.show()?;
+    #[cfg(desktop)]
     window.unminimize()?;
     Ok(())
 }
@@ -293,6 +397,25 @@ fn restore_main_window(app: &AppHandle) {
     if let Err(error) = show_main_window(app) {
         eprintln!("Lifecycle: 기존 창을 다시 표시하지 못했습니다: {error}");
     }
+}
+
+/// The tray's Rhythm 열기. On Linux the panel offered an activation token just
+/// before the click (`tray_linux`): GTK gets it first, so that on Wayland a
+/// minimized window comes forward too (GNOME otherwise only flags it).
+#[cfg(desktop)]
+fn restore_from_tray(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if let Some(token) = super::tray_linux::take_activation_token() {
+        super::wayland_activation::use_activation_token(app, token);
+        let handle = app.clone();
+        if app
+            .run_on_main_thread(move || restore_main_window(&handle))
+            .is_ok()
+        {
+            return;
+        }
+    }
+    restore_main_window(app);
 }
 
 /// A second launch hands its arguments to the running instance and exits
@@ -347,7 +470,7 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) -> Result<AutostartStatus, 
 }
 
 /// Reads the actual OS login-registration state.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn autostart_status(app: &AppHandle) -> Result<AutostartStatus, String> {
     use tauri_plugin_autostart::ManagerExt as _;
 
@@ -360,7 +483,7 @@ pub fn autostart_status(app: &AppHandle) -> Result<AutostartStatus, String> {
 /// Enables or disables OS login registration and verifies the result by
 /// reading the OS state again. A silent platform failure is an error, not a
 /// success.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn set_autostart(app: &AppHandle, enabled: bool) -> Result<AutostartStatus, String> {
     use tauri_plugin_autostart::ManagerExt as _;
 
@@ -387,6 +510,61 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) -> Result<AutostartStatus, 
                 "해제하지"
             },
             "운영체제가 변경을 반영하지 않았습니다.",
+        ));
+    }
+    Ok(AutostartStatus { enabled: actual })
+}
+
+/// The phone registers nothing at login; the state is unknown rather than
+/// reported as off, so Settings keeps the switch disabled.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn autostart_status(_app: &AppHandle) -> Result<AutostartStatus, String> {
+    Err(crate::platform_support::AUTOSTART_UNSUPPORTED.into())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn set_autostart(_app: &AppHandle, _enabled: bool) -> Result<AutostartStatus, String> {
+    Err(crate::platform_support::AUTOSTART_UNSUPPORTED.into())
+}
+
+/// Linux's XDG autostart entry (DECISIONS D80, `autostart_linux`), read from
+/// the file. A run that is not the installed app has no state to report: it
+/// never reads or changes the installed app's entry, which has the same name,
+/// and Settings keeps the switch disabled with the reason.
+#[cfg(target_os = "linux")]
+pub fn autostart_status(app: &AppHandle) -> Result<AutostartStatus, String> {
+    let identifier = &app.config().identifier;
+    super::autostart_linux::current(identifier)?;
+    let path = super::autostart_linux::user_autostart_dir()
+        .map_err(|error| autostart_error("확인하지", error))?
+        .join(super::autostart_linux::file_name(identifier));
+    super::autostart_linux::status(&path)
+        .map(|enabled| AutostartStatus { enabled })
+        .map_err(|error| autostart_error("확인하지", error))
+}
+
+/// Writes or removes Linux's entry for the installed executable and reads it
+/// back; a development build writes nothing.
+#[cfg(target_os = "linux")]
+pub fn set_autostart(app: &AppHandle, enabled: bool) -> Result<AutostartStatus, String> {
+    let identifier = &app.config().identifier;
+    let installed = super::autostart_linux::current(identifier)?;
+    let action = if enabled { "켜지" } else { "끄지" };
+    let path = super::autostart_linux::user_autostart_dir()
+        .map_err(|error| autostart_error(action, error))?
+        .join(super::autostart_linux::file_name(identifier));
+    let actual = super::autostart_linux::set(&path, enabled, || {
+        super::autostart_linux::entry(&app.package_info().name, &installed.exe)
+    })
+    .map_err(|error| autostart_error(action, error))?;
+    if actual != enabled {
+        return Err(autostart_error(
+            if enabled {
+                "등록하지"
+            } else {
+                "해제하지"
+            },
+            "자동 시작 항목이 바뀌지 않았습니다.",
         ));
     }
     Ok(AutostartStatus { enabled: actual })
@@ -432,12 +610,12 @@ mod tests {
     }
 
     #[test]
-    fn production_identifier_keeps_the_entry_installed_builds_already_use() {
-        // Upgrading must not lose the user's login registration: the installed
-        // entry name is unchanged, so the OS state check still finds it.
-        assert_eq!(autostart_name(PRODUCTION_IDENTIFIER), LEGACY_AUTOSTART_NAME);
+    fn upstream_identifier_keeps_the_entry_installed_builds_already_use() {
+        // The upstream app's entry name is reserved for it; the derivation is
+        // kept so other identifiers can be checked against it.
+        assert_eq!(autostart_name(UPSTREAM_IDENTIFIER), LEGACY_AUTOSTART_NAME);
         assert_eq!(
-            autostart_name(PRODUCTION_IDENTIFIER),
+            autostart_name(UPSTREAM_IDENTIFIER),
             match cfg!(windows) {
                 true => "Rhythm.io.github.hiyabye.rhythm",
                 false => "Rhythm",
@@ -446,17 +624,23 @@ mod tests {
     }
 
     #[test]
-    fn the_packaged_identifier_is_the_production_one() {
-        // The upgrade path depends on `tauri.conf.json` keeping the identifier
-        // that maps to the login entry released builds already created.
+    fn the_packaged_identifier_never_takes_the_upstream_entry() {
+        // This fork installs beside upstream Rhythm: its login entry is named
+        // after its own identifier, never the one upstream builds created.
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
-        assert_eq!(config["identifier"], PRODUCTION_IDENTIFIER);
+        let identifier = config["identifier"].as_str().unwrap();
+        assert_eq!(identifier, "io.github.eflat4617.ohmyrhythm");
+        assert_ne!(identifier, UPSTREAM_IDENTIFIER);
+        assert_eq!(autostart_name(identifier), identifier);
+        assert_ne!(autostart_name(identifier), LEGACY_AUTOSTART_NAME);
     }
 
     #[test]
     fn other_identifiers_never_touch_the_installed_entry() {
         for identifier in [
+            "io.github.eflat4617.ohmyrhythm",
+            "io.github.eflat4617.ohmyrhythm.validation",
             "io.github.hiyabye.rhythm.validation",
             "io.github.hiyabye.rhythm-test",
             "com.example.rhythm.test",
@@ -464,7 +648,7 @@ mod tests {
             let name = autostart_name(identifier);
             assert_eq!(name, identifier);
             assert_ne!(name, LEGACY_AUTOSTART_NAME);
-            assert_ne!(name, autostart_name(PRODUCTION_IDENTIFIER));
+            assert_ne!(name, autostart_name(UPSTREAM_IDENTIFIER));
         }
     }
 
@@ -476,7 +660,7 @@ mod tests {
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '.')));
         // An unusable identifier still gets a distinct name instead of the
-        // production entry.
+        // upstream entry.
         for identifier in ["", "/", "..", "  "] {
             let name = autostart_name(identifier);
             assert!(!name.is_empty());

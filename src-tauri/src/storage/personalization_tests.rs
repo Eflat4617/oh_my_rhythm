@@ -730,6 +730,8 @@ fn ranking_uses_full_indexed_body_beyond_the_display_snippet() {
 
     let recommendations = store.personalization_recommendations(3).unwrap();
     assert_eq!(recommendations.items[0].item.id, 1);
+    // The board id follows the candidate columns and precedes the term matches.
+    assert_eq!(recommendations.items[0].item.external_id, "1");
     assert!(recommendations.items[0]
         .reasons
         .iter()

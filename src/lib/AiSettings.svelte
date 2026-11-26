@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import type { AiModel, AiSnapshot } from './types';
+  import type { AiModel, AiSnapshot, PlatformCapabilities } from './types';
+  import { isAndroid } from './platform';
   import { archiveError, archiveSize } from './archive-format';
   import Hint from './Hint.svelte';
   import Progress from './Progress.svelte';
@@ -17,6 +18,10 @@
   let feedback = $state('');
   let removal = $state<string | null>(null);
   let advancedOpen = $state(false);
+  // A Linux build without its llama.cpp build, or one that does not start, cannot run the model.
+  let localAi = $state<PlatformCapabilities['local_ai'] | null>(null);
+  // The phone runs no model (DECISIONS D61): the pane says so and keeps the feed's classification.
+  let feedOnly = $derived(isAndroid && localAi?.supported === false);
   let disposed = false;
   let refreshing = false;
   const modelStatus: Record<string, string> = { pending: '다운로드 대기', downloading: '내려받는 중', verifying: '무결성 확인 중', installed: '설치됨', failed: '설치 실패', cancelled: '중단됨 · 이어받기 가능', missing: '파일 확인 필요' };
@@ -31,6 +36,7 @@
   $effect(() => { if (data?.model_storage.error) advancedOpen = true; });
 
   onMount(() => {
+    if (desktop) void invoke<PlatformCapabilities>('platform_capabilities').then((value) => { if (!disposed) localAi = value.local_ai ?? null; }).catch(() => {});
     if (desktop) void refresh();
     const timer = window.setInterval(() => { if (desktop) void refresh(); }, 1000);
     return () => { disposed = true; window.clearInterval(timer); };
@@ -99,7 +105,9 @@
   {#if data}
     <h3 class="settings-group-title" id="ai-classification">공지 분류</h3>
     <div class="settings-group" role="group" aria-label="공지 분류">
-      {#if !embeddingEntry && !embeddingModel}
+      {#if feedOnly}
+        <div class="settings-row"><span class="row-label">공지 피드의 분류<span class="row-detail" id="ai-local-unsupported">{localAi?.reason}</span></span></div>
+      {:else if !embeddingEntry && !embeddingModel}
         <div class="settings-row"><span class="row-label">분류 모델을 제공하지 않는 빌드입니다.</span></div>
       {:else}
         <div class="settings-row stacked">
@@ -120,7 +128,8 @@
             <p class="row-detail" role="status">무결성 확인 중</p>
           {:else if embeddingEntry}
             <p class="row-detail">다운로드 {archiveSize(embeddingEntry.bytes)} · 예상 메모리 {archiveSize(embeddingEntry.memory_bytes)}(실측 최대치 아님)</p>
-            <button class="button small" disabled={controlsBusy} onclick={() => action('ai_install', { catalogId: embeddingEntry!.id }, '분류 모델 다운로드를 시작했습니다. 완료되면 자동으로 선택됩니다.')}>{embeddingModel ? '다시 설치' : '분류 모델 설치'}</button>
+            {#if localAi?.available === false}<p class="row-detail">{localAi.reason}</p>{/if}
+            <button class="button small" disabled={controlsBusy || localAi?.available === false} onclick={() => action('ai_install', { catalogId: embeddingEntry!.id }, '분류 모델 다운로드를 시작했습니다. 완료되면 자동으로 선택됩니다.')}>{embeddingModel ? '다시 설치' : '분류 모델 설치'}</button>
           {/if}
           {#if embeddingModel?.error}<p class="archive-error" role="alert">{embeddingModel.error}</p>{/if}
           {#if embeddingModel?.status !== 'installed'}<p class="footnote">AI 요약과 원격 AI 연결은 더 이상 제공하지 않습니다. 원격 분류를 쓰고 있었다면 분류 모델을 설치해야 다시 분류합니다.</p>{/if}
@@ -142,6 +151,7 @@
       </ul>
     {/if}
 
+    {#if !feedOnly}
     <details class="advanced" bind:open={advancedOpen}>
       <summary>고급</summary>
       <div class="settings-group">
@@ -161,5 +171,6 @@
         </div>
       </div>
     </details>
+    {/if}
   {/if}
 </div>

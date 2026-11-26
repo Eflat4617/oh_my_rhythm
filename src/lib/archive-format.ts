@@ -14,6 +14,12 @@ export function archiveError(reason: unknown): string {
   return /[가-힣]/.test(reason) ? reason : '작업을 완료하지 못했습니다. 다시 시도해 주세요.';
 }
 
+// A Cybercampus import on the phone (task Z8): a few seconds after Rhythm goes behind another app or the screen goes
+// off, Android cuts the app's network, and what is left of the import fails at its next request. A foreground service
+// (백그라운드에서 계속 실행, B33) keeps it: checked on a phone with the app behind another one (Z8).
+export const PHONE_IMPORT_KEEP_OPEN = '가져오는 동안 Rhythm을 열어 두세요. 다른 앱으로 가거나 화면이 꺼지면 몇 초 뒤 Android가 Rhythm의 네트워크를 막아 남은 강좌를 가져오지 못합니다. 설정 › 알림·백그라운드의 ‘백그라운드에서 계속 실행’을 켜 두면 다른 앱으로 가도 이어서 가져옵니다.';
+export const PHONE_IMPORT_BEHIND = 'Rhythm이 뒤로 가 있는 동안 Android가 네트워크를 막아 가져오지 못한 강좌가 있습니다. Rhythm을 연 채로 다시 새로고침해 주세요.';
+
 /** With a clock format, the time is included in that format. */
 export function archiveDate(value: string | null, time: ClockFormat | null = null): string {
   if (!value) return '기록 없음';

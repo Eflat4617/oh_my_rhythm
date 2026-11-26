@@ -15,7 +15,7 @@ test('a blank profile shows only Today and the core settings', async ({ page }) 
   await page.getByRole('button', { name: '확장 기능 열기', exact: true }).click();
   await expect(page.getByRole('heading', { level: 2, name: '확장 기능', exact: true })).toBeFocused();
   const panes = page.getByRole('navigation', { name: '설정 항목', exact: true }).getByRole('button');
-  await expect(panes).toHaveText(['확장 기능', '일반', '데이터 및 정보']);
+  await expect(panes).toHaveText(['확장 기능', '일반', '기기 동기화', '데이터 및 정보']);
   await expect(page.getByRole('switch', { checked: true })).toHaveCount(0);
 });
 

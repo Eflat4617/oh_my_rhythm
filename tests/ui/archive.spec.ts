@@ -176,7 +176,11 @@ test('an empty archive explains first steps, local storage and optional AI on To
   await mockDesktop(page, { count: 0 });
   await page.goto('/');
   const start = page.getByRole('region', { name: 'Rhythm 시작하기' });
-  await expect(start).toContainText('이 기기에만 저장됩니다');
+  // Where personal data lives, as PHASE5-PLAN §2.9 says it with the account's server (lib/device-sync.ts privacyText; DECISIONS U48).
+  await expect(start).toContainText('기기 동기화를 켜지 않으면 개인 자료는 이 기기에만 있습니다.');
+  await expect(start).toContainText('이 로그인한 Rhythm 계정의 서버로 갑니다.');
+  await expect(start).toContainText('비밀번호·API 키·공지 본문과 첨부·알림 기록은 보내지 않습니다. 사이버캠퍼스 로그인은 설정 › 사이버캠퍼스에서 서버에 맡길 때만 이 계정의 열쇠로 잠가 보내고');
+  await expect(start).not.toContainText('이 기기에만 저장됩니다');
   await expect(start).toContainText('설정 → 확장 기능에서 서강대학교 공지나 사이버캠퍼스를 켭니다');
   await expect(start).toContainText('AI 분류, 알림·백그라운드 같은 기능도 확장 기능에서 필요할 때 켭니다');
   await expect(start).toContainText('설정 → 데이터 및 정보에서 확인할 수 있습니다');
@@ -196,7 +200,7 @@ test('settings shows one pane at a time and remembers it while the app is open',
   await page.goto('/');
   await navigate(page, '설정');
   const panes = page.getByRole('navigation', { name: '설정 항목', exact: true }).getByRole('button');
-  await expect(panes).toHaveText(['확장 기능', '일반', '게시판', '사이버캠퍼스', '개인화', 'AI', '알림·백그라운드', '데이터 및 정보']);
+  await expect(panes).toHaveText(['확장 기능', '일반', '게시판', '사이버캠퍼스', '개인화', 'AI', '알림·백그라운드', '기기 동기화', '데이터 및 정보']);
   await expect(panes.first()).toHaveAttribute('aria-current', 'page');
   for (const name of ['일반', '게시판', '사이버캠퍼스', '개인화', 'AI', '알림·백그라운드', '데이터 및 정보', '확장 기능']) {
     await panes.filter({ hasText: name }).click();

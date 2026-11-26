@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">"Rhythm"</string>
+    <!-- The .validation build's launcher name (app/build.gradle.kts). -->
+    <string name="validation_app_name">"Rhythm 검증"</string>
+</resources>

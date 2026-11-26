@@ -13,6 +13,8 @@ const pins = {
   assets: {
     metal: { file: 'llama-b1-bin-macos-arm64.tar.gz', ...pinFor(archive) },
     cpu: { file: 'llama-b1-bin-win-cpu-x64.zip', ...pinFor(archive) },
+    'linux-cpu': { file: 'llama-b1-bin-ubuntu-x64.tar.gz', ...pinFor(archive) },
+    'linux-arm64-cpu': { file: 'llama-b1-bin-ubuntu-arm64.tar.gz', ...pinFor(archive) },
   },
 };
 const response = (bytes) => ({ ok: true, status: 200, body: [bytes] });
@@ -27,7 +29,7 @@ function stage(options) {
     return { stdout: `${file}:\n${deps.map((name) => `\t@rpath/${name} (compatibility version 0.0.0)`).join('\n')}\n\t/usr/lib/libSystem.B.dylib\n` };
   });
   const extract = (file, directory) => {
-    const root = options.platform === 'darwin' ? join(directory, 'llama-b1') : directory;
+    const root = options.platform === 'win32' ? directory : join(directory, 'llama-b1');
     mkdirSync(root, { recursive: true });
     for (const name of options.archiveFiles) writeFileSync(join(root, name), name);
   };
@@ -39,8 +41,23 @@ function stage(options) {
 test('only the supported hosts have llama.cpp builds', () => {
   assert.deepEqual(variantsFor('darwin', 'arm64'), ['metal']);
   assert.deepEqual(variantsFor('win32', 'x64'), ['cpu']);
-  for (const [platform, arch] of [['darwin', 'x64'], ['linux', 'x64'], ['win32', 'arm64']]) {
-    assert.throws(() => variantsFor(platform, arch), /macOS Apple Silicon and Windows 11 x64/);
+  assert.deepEqual(variantsFor('linux', 'x64'), ['cpu']);
+  // The server's build, for the shared embedding (PHASE8-PLAN §2.7).
+  assert.deepEqual(variantsFor('linux', 'arm64'), ['cpu']);
+  for (const [platform, arch] of [['darwin', 'x64'], ['linux', 'ia32'], ['win32', 'arm64']]) {
+    assert.throws(() => variantsFor(platform, arch), /macOS Apple Silicon, Windows 11 x64, Linux x86_64 and Linux arm64/);
+  }
+});
+
+test('the committed pins name one archive of the same build for each host', () => {
+  const committed = JSON.parse(readFileSync(new URL('../scripts/llama-cpp.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(committed.assets).sort(), ['cpu', 'linux-arm64-cpu', 'linux-cpu', 'metal']);
+  assert.equal(committed.assets['linux-cpu'].file, `llama-${committed.build}-bin-ubuntu-x64.tar.gz`);
+  assert.equal(committed.assets['linux-arm64-cpu'].file, `llama-${committed.build}-bin-ubuntu-arm64.tar.gz`);
+  for (const pin of Object.values(committed.assets)) {
+    assert.ok(pin.file.startsWith(`llama-${committed.build}-bin-`), pin.file);
+    assert.match(pin.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(Number.isInteger(pin.bytes) && pin.bytes > 0);
   }
 });
 
@@ -147,6 +164,70 @@ test('Windows stages the CPU build with every DLL except other tools, and the VC
       'LICENSE-LLVM-OpenMP', 'ggml-cpu-haswell.dll', 'ggml.dll', 'llama-server-impl.dll',
       'llama-server.exe', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
     ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Linux stages the CPU build with the archive libraries it loads and every CPU variant, as regular files', async () => {
+  // readelf -d output: llama-server needs its server library, which needs
+  // libllama; the system libraries are not in the archive and stay the system's.
+  const needs = {
+    'llama-server': ['libllama-server-impl.so', 'libstdc++.so.6', 'libc.so.6'],
+    'libllama-server-impl.so': ['libllama.so.0', 'libggml-base.so.0', 'libssl.so.3', 'libgomp.so.1'],
+    'libllama.so.0': ['libggml-base.so.0', 'libm.so.6'],
+  };
+  const commands = [];
+  const run = (command, args) => {
+    commands.push(command);
+    const file = args.at(-1);
+    const name = file.slice(file.lastIndexOf('/') + 1);
+    const lines = (needs[name] ?? []).map((dep) => ` 0x0000000000000001 (NEEDED)             Shared library: [${dep}]`);
+    return { stdout: `\nDynamic section at offset 0x1 contains 2 entries:\n${lines.join('\n')}\n 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN]\n` };
+  };
+  const { cwd, fetched, promise, cleanup } = stage({ platform: 'linux', run, readdir: (directory) => readdirSync(directory),
+    archiveFiles: ['llama-server', 'LICENSE', 'libllama-server-impl.so', 'libllama.so.0', 'libggml-base.so.0',
+      'libggml-cpu-haswell.so', 'libggml-cpu-alderlake.so', 'libggml-cpu-x64.so', 'libggml-rpc.so',
+      'libllama-cli-impl.so', 'libmtmd.so', 'llama-cli'] });
+  try {
+    await promise;
+    assert.deepEqual(fetched, ['https://github.com/ggml-org/llama.cpp/releases/download/b1/llama-b1-bin-ubuntu-x64.tar.gz']);
+    assert.ok(commands.every((command) => command === 'readelf'));
+    assert.deepEqual(readdirSync(join(cwd, 'src-tauri/binaries/llama')), ['cpu']);
+    assert.deepEqual(readdirSync(join(cwd, 'src-tauri/binaries/llama/cpu')).sort(), [
+      'LICENSE', 'libggml-base.so.0', 'libggml-cpu-alderlake.so', 'libggml-cpu-haswell.so', 'libggml-cpu-x64.so',
+      'libllama-server-impl.so', 'libllama.so.0', 'llama-server',
+    ]);
+    assert.ok(readFileSync(join(cwd, 'target/llama-cache', pins.assets['linux-cpu'].file)).equals(archive));
+  } finally {
+    cleanup();
+  }
+});
+
+test('Linux arm64 stages the server\'s CPU build, with CPU variants named by ISA level', async () => {
+  const needs = {
+    'llama-server': ['libllama-server-impl.so', 'libc.so.6'],
+    'libllama-server-impl.so': ['libllama.so.0', 'libggml-base.so.0', 'libgomp.so.1'],
+  };
+  const run = (command, args) => {
+    const file = args.at(-1);
+    const name = file.slice(file.lastIndexOf('/') + 1);
+    const lines = (needs[name] ?? []).map((dep) => ` 0x0000000000000001 (NEEDED)             Shared library: [${dep}]`);
+    return { stdout: `${lines.join('\n')}\n` };
+  };
+  const { cwd, fetched, promise, cleanup } = stage({ platform: 'linux', arch: 'arm64', run, readdir: (directory) => readdirSync(directory),
+    archiveFiles: ['llama-server', 'LICENSE', 'libllama-server-impl.so', 'libllama.so.0', 'libggml-base.so.0',
+      'libggml-cpu-armv8.0_1.so', 'libggml-cpu-armv8.2_2.so', 'libggml-cpu-armv9.2_1.so', 'libggml-cpu-armv8.2_2.so.0',
+      'libmtmd.so', 'llama-cli'] });
+  try {
+    await promise;
+    assert.deepEqual(fetched, ['https://github.com/ggml-org/llama.cpp/releases/download/b1/llama-b1-bin-ubuntu-arm64.tar.gz']);
+    assert.deepEqual(readdirSync(join(cwd, 'src-tauri/binaries/llama')), ['cpu']);
+    assert.deepEqual(readdirSync(join(cwd, 'src-tauri/binaries/llama/cpu')).sort(), [
+      'LICENSE', 'libggml-base.so.0', 'libggml-cpu-armv8.0_1.so', 'libggml-cpu-armv8.2_2.so', 'libggml-cpu-armv9.2_1.so',
+      'libllama-server-impl.so', 'libllama.so.0', 'llama-server',
+    ]);
+    assert.ok(readFileSync(join(cwd, 'target/llama-cache', pins.assets['linux-arm64-cpu'].file)).equals(archive));
   } finally {
     cleanup();
   }

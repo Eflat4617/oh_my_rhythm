@@ -1,0 +1,80 @@
+[package]
+name = "rhythm-sync-server"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-3.0-or-later"
+description = "Device sync's server: a record store for one person's devices, or for each account of a server with accounts, that never reads what it keeps (docs/SYNC.md)."
+publish = false
+
+# The planner core's lints, as in crates/device-sync.
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[[bin]]
+name = "rhythm-sync-server"
+path = "src/main.rs"
+
+[features]
+# The end-to-end test's stand-in embedding model (`RHYTHM_SYNC_TEST_MODEL`,
+# src/main.rs): its size and SHA-256 replace the pin's, so a fake engine
+# classifies without the weights. Never in a release build.
+test-embedding = []
+# The end-to-end test's push endpoint on loopback (`RHYTHM_SYNC_TEST_PUSH`,
+# src/push/loopback.rs) in place of FCM. Never in a release build.
+test-push = []
+
+[dependencies]
+rhythm-device-sync = { path = "../device-sync" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The streamed body of GET /v1/changes and the request body limit.
+bytes = "1.12.1"
+http-body = "1.1.0"
+http-body-util = "0.1.5"
+getrandom = "0.4.3"
+# Server push (src/push): the service account's PEM, its JWT and FCM's data
+# map.
+base64 = "0.22"
+# Times in the CLI's output; a phone's quiet hours in its time zone (the
+# bundled database, so every machine reads a zone alike).
+jiff = { version = "0.2.43", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# Account mode's keyed MACs under the pepper (accounts/pepper.rs); the push
+# service account's RS256 signature (push/fcm.rs).
+ring = "0.17.14"
+# Server push's HTTPS requests to its provider (push/fcm.rs: Google's OAuth
+# token endpoint and FCM v1 only), with Rustls and the WebPKI roots.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rusqlite = { version = "0.38.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# raw_value: a batch's record bodies are read as text and checked one by one,
+# so an oversized body is 413 and not a parse error.
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
+sha2 = "0.11.1"
+# process and io-util: account mode's core processes and their links
+# (accounts/cores.rs).
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "process", "io-util"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
+# Clears the pepper and account keys from memory.
+zeroize = "1.9.1"
+
+# The shared embedding's classifier inputs, prototypes and scoring, as the
+# app's (src/embedding, which runs on Unix only).
+[target.'cfg(unix)'.dependencies]
+rhythm-embed = { path = "../embed" }
+
+[dev-dependencies]
+# The push tests' RSA key, made in the test (tests/support/fake_rsa.rs).
+num-bigint = "0.4"
+# Virtual time for the request body deadlines.
+tokio = { version = "1.54", features = ["test-util"] }

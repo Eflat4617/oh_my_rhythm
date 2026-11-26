@@ -1,9 +1,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Icon from './Icon.svelte';
 
   // A light-dismiss popover anchored to the button whose `popovertarget` is `id`.
   // The browser handles Escape, outside clicks and returning focus to that button.
-  let { id, label, wide = false, onclose, children }: { id: string; label: string; wide?: boolean; onclose?: () => void; children: Snippet } = $props();
+  // `sheet` (the phone, PHASE6-PLAN §2.1): a sheet from the bottom of the screen with its own 닫기
+  // instead (app.css, .sheet-popover). Anchored to nothing, it stays while the page scrolls or the
+  // window resizes, which the keyboard rising on Android does.
+  let { id, label, wide = false, sheet = false, onclose, children }: { id: string; label: string; wide?: boolean; sheet?: boolean; onclose?: () => void; children: Snippet } = $props();
   let panel: HTMLDivElement;
 
   function anchor() {
@@ -32,10 +36,12 @@
 
   function toggled(event: ToggleEvent) {
     if (event.newState === 'open') {
-      place();
-      // A fixed panel would drift from its anchor when the page scrolls.
-      window.addEventListener('scroll', close, { passive: true, once: true });
-      window.addEventListener('resize', close, { once: true });
+      if (!sheet) {
+        place();
+        // A fixed panel would drift from its anchor when the page scrolls.
+        window.addEventListener('scroll', close, { passive: true, once: true });
+        window.addEventListener('resize', close, { once: true });
+      }
       panel.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     } else {
       window.removeEventListener('scroll', close);
@@ -47,6 +53,7 @@
   $effect(() => close);
 </script>
 
-<div {id} bind:this={panel} popover="auto" class="popover" class:wide role="dialog" aria-label={label} ontoggle={toggled}>
+<div {id} bind:this={panel} popover="auto" class="popover" class:wide class:sheet-popover={sheet} role="dialog" aria-label={label} ontoggle={toggled}>
+  {#if sheet}<button type="button" class="sheet-popover-close" popovertarget={id} popovertargetaction="hide" aria-label="닫기"><Icon name="close" size={22} /></button>{/if}
   {@render children()}
 </div>

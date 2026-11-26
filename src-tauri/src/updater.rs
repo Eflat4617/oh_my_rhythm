@@ -58,11 +58,16 @@ fn info(update: &Update) -> UpdateInfo {
 pub(crate) fn signing_key_configured(key: Option<&str>) -> bool {
     key.is_some_and(|key| !key.trim().is_empty())
 }
-/// Whether this build embeds a trusted update key. Without one the updater
-/// plugin is not registered and Settings shows the manual update procedure.
-#[tauri::command]
+/// Whether this platform updates the app from inside it. Linux is a personal
+/// install whose new version is a `.deb` installed over the old one
+/// (DECISIONS D82), so a Linux build never updates itself, key or not.
+pub(crate) const IN_APP_UPDATES: bool = !cfg!(target_os = "linux");
+/// Whether this build embeds a trusted update key (and updates in the app at
+/// all). Without one the updater plugin is not registered and Settings shows
+/// the manual update procedure.
+#[cfg_attr(feature = "app", tauri::command)]
 pub fn updater_configured() -> bool {
-    signing_key_configured(option_env!("RHYTHM_UPDATER_PUBKEY"))
+    IN_APP_UPDATES && signing_key_configured(option_env!("RHYTHM_UPDATER_PUBKEY"))
 }
 fn ensure_signing_key() -> Result<(), String> {
     if updater_configured() {
@@ -132,6 +137,7 @@ fn remember(updater: &State, found: Option<&UpdateInfo>) {
     }
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn updater_check(
     app: AppHandle,
@@ -157,6 +163,7 @@ pub struct AutoCheck {
 }
 
 /// The automatic-check preference and any update a check already found.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub fn updater_auto_check(
     updater: tauri::State<'_, State>,
@@ -175,6 +182,7 @@ pub fn updater_auto_check(
     Ok(AutoCheck { enabled, available })
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub fn updater_set_auto_check(
     state: tauri::State<'_, crate::AppState>,
@@ -240,6 +248,7 @@ async fn auto_check_once(app: &AppHandle) {
 }
 /// Download and cryptographically verify the package while the app-wide
 /// maintenance guard is held. Installation is a separate, confirmed action.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn updater_install(
     app: AppHandle,
@@ -284,6 +293,7 @@ pub async fn updater_install(
     Ok(info)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn updater_restart(
     app: AppHandle,
@@ -340,21 +350,31 @@ pub async fn updater_restart(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn stable_manifest_is_a_single_fixed_https_endpoint() {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let endpoints = config["plugins"]["updater"]["endpoints"]
-            .as_array()
-            .unwrap();
-        assert_eq!(endpoints.len(), 1);
-        let url = url::Url::parse(endpoints[0].as_str().unwrap()).unwrap();
-        assert_eq!(url.scheme(), "https");
-        assert_eq!(url.host_str(), Some("github.com"));
-        assert_eq!(
-            url.path(),
-            "/Hiyabye/Rhythm/releases/latest/download/latest.json"
-        );
-        assert!(url.query().is_none());
+    fn fork_names_no_update_endpoint_or_key() {
+        // This fork must never install an upstream Rhythm release. It names no
+        // manifest endpoint and no public key, so its builds show the manual
+        // update steps; a key set at build time still finds no endpoint.
+        let source = include_str!("../tauri.conf.json");
+        let config: serde_json::Value = serde_json::from_str(source).unwrap();
+        let updater = &config["plugins"]["updater"];
+        assert_eq!(updater["endpoints"], serde_json::json!([]));
+        assert_eq!(updater["pubkey"], "");
+        assert!(!source.contains("Hiyabye"));
+        let windows: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+        assert!(windows["plugins"]["updater"].get("endpoints").is_none());
+        assert!(windows["plugins"]["updater"].get("pubkey").is_none());
+    }
+
+    #[test]
+    fn linux_never_updates_in_the_app() {
+        // DECISIONS D82: a key compiled into a Linux build changes nothing.
+        assert_eq!(super::IN_APP_UPDATES, !cfg!(target_os = "linux"));
+        if cfg!(target_os = "linux") {
+            assert!(!super::updater_configured());
+        }
+        let lib = include_str!("lib.rs");
+        assert!(lib.contains("updater::IN_APP_UPDATES && !key.trim().is_empty()"));
     }
 
     #[test]

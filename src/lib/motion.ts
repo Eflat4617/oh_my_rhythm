@@ -24,3 +24,17 @@ export function slide(node: Element, { duration = 180, ...params }: base.SlidePa
 export function flip(node: Element, positions: { from: DOMRect; to: DOMRect }, { duration = 200, ...params }: Parameters<typeof baseFlip>[2] = {}) {
   return baseFlip(node, positions, { easing: cubicOut, ...params, duration: quick(Number(duration)) });
 }
+
+// Direct manipulation (나를 위한 소식's swipe, PickCard.svelte): whether a dragged surface follows
+// the pointer, and its glide back to rest. Under reduced motion it does not follow and nothing glides.
+export function follows() {
+  return !prefersReducedMotion.current;
+}
+
+export function settle(node: HTMLElement, x: number, duration = 180): Promise<void> {
+  const ms = quick(duration);
+  if (!x || !ms) return Promise.resolve();
+  return node
+    .animate([{ transform: `translateX(${x}px)` }, { transform: 'translateX(0)' }], { duration: ms, easing: 'cubic-bezier(0.33, 1, 0.68, 1)' })
+    .finished.then(() => undefined, () => undefined);
+}

@@ -1,20 +1,21 @@
 //! Per-build Windows OS identity derived from Tauri's bundle `identifier` and
 //! `productName`.
 //!
-//! Production (`io.github.hiyabye.rhythm` / `Rhythm`) keeps its historical
+//! Upstream Rhythm (`io.github.hiyabye.rhythm` / `Rhythm`) keeps its historical
 //! AUMID, `rhythm-win:` protocol scheme, `Rhythm.lnk` shortcut and `Run` value
-//! name. Any non-production build (such as `.validation`) derives isolated
-//! names from its own identifier and product name so it cannot read, hijack or
-//! delete a production installation in the same Windows user account (#70).
+//! name. Every other build (this fork's own identifier, a `.validation` build)
+//! derives isolated names from its own identifier and product name so it cannot
+//! read, hijack or delete the upstream installation in the same Windows user
+//! account (#70).
 //!
 //! Keep the derivation rules in sync with `scripts/installer-hooks.nsh` and
 //! `scripts/verify-windows-install.ps1`.
 
 use std::sync::OnceLock;
 
-pub const PRODUCTION_IDENTIFIER: &str = "io.github.hiyabye.rhythm";
+pub const UPSTREAM_IDENTIFIER: &str = "io.github.hiyabye.rhythm";
 pub const PRODUCTION_PRODUCT_NAME: &str = "Rhythm";
-pub const PRODUCTION_PROTOCOL_SCHEME: &str = "rhythm-win";
+pub const UPSTREAM_PROTOCOL_SCHEME: &str = "rhythm-win";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowsIdentity {
@@ -37,11 +38,11 @@ pub fn init(identifier: &str, product_name: Option<&str>) {
     let _ = CURRENT.set(WindowsIdentity::from_config(identifier, product_name));
 }
 
-/// Active build's Windows identity. Falls back to production defaults in unit
+/// Active build's Windows identity. Falls back to the upstream defaults in unit
 /// tests that do not run `main()`.
 pub fn current() -> &'static WindowsIdentity {
     CURRENT.get_or_init(|| {
-        WindowsIdentity::from_config(PRODUCTION_IDENTIFIER, Some(PRODUCTION_PRODUCT_NAME))
+        WindowsIdentity::from_config(UPSTREAM_IDENTIFIER, Some(PRODUCTION_PRODUCT_NAME))
     })
 }
 
@@ -65,16 +66,16 @@ fn sanitize_scheme_suffix(identifier: &str) -> String {
 
 /// Protocol scheme for the build with `identifier`.
 ///
-/// Production owns `rhythm-win`. Every other identifier gets
+/// Upstream Rhythm owns `rhythm-win`. Every other identifier gets
 /// `rhythm-win.<identifier>` (RFC 3986 allows ASCII letters, digits, `.` and
 /// `-` in URI schemes), matching `RHYTHM_PROTOCOL_SCHEME` in
 /// `scripts/installer-hooks.nsh`.
 pub fn protocol_scheme(identifier: &str) -> String {
-    if identifier == PRODUCTION_IDENTIFIER {
-        return PRODUCTION_PROTOCOL_SCHEME.into();
+    if identifier == UPSTREAM_IDENTIFIER {
+        return UPSTREAM_PROTOCOL_SCHEME.into();
     }
     let suffix = sanitize_scheme_suffix(identifier);
-    format!("{PRODUCTION_PROTOCOL_SCHEME}.{suffix}")
+    format!("{UPSTREAM_PROTOCOL_SCHEME}.{suffix}")
 }
 
 impl WindowsIdentity {
@@ -124,11 +125,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn production_identity_preserves_legacy_registrations() {
-        let id = WindowsIdentity::from_config(PRODUCTION_IDENTIFIER, Some("Rhythm"));
+    fn upstream_identity_preserves_legacy_registrations() {
+        let id = WindowsIdentity::from_config(UPSTREAM_IDENTIFIER, Some("Rhythm"));
         assert_eq!(id.aumid, "io.github.hiyabye.rhythm");
         assert_eq!(id.shortcut_filename, "Rhythm.lnk");
-        assert_eq!(protocol_scheme(PRODUCTION_IDENTIFIER), "rhythm-win");
+        assert_eq!(protocol_scheme(UPSTREAM_IDENTIFIER), "rhythm-win");
         assert_eq!(id.notification_prefix, "rhythm-win://notification/");
         assert_eq!(id.studium_prefix, "rhythm-win://studium/");
         assert_eq!(id.reminder_prefix, "rhythm-win://reminder/");
@@ -141,7 +142,7 @@ mod tests {
 
     #[test]
     fn validation_identity_isolates_every_windows_registration() {
-        let prod = WindowsIdentity::from_config(PRODUCTION_IDENTIFIER, Some("Rhythm"));
+        let prod = WindowsIdentity::from_config(UPSTREAM_IDENTIFIER, Some("Rhythm"));
         let val = WindowsIdentity::from_config(
             "io.github.hiyabye.rhythm.validation",
             Some("Rhythm Validation"),
@@ -189,10 +190,53 @@ mod tests {
     }
 
     #[test]
+    fn packaged_identity_never_takes_upstream_registrations() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let identifier = config["identifier"].as_str().unwrap();
+        assert_eq!(identifier, "io.github.eflat4617.ohmyrhythm");
+        let fork = WindowsIdentity::from_config(identifier, config["productName"].as_str());
+        let upstream = WindowsIdentity::from_config(UPSTREAM_IDENTIFIER, Some("Rhythm"));
+        assert_eq!(fork.aumid, "io.github.eflat4617.ohmyrhythm");
+        assert_eq!(
+            protocol_scheme(identifier),
+            "rhythm-win.io.github.eflat4617.ohmyrhythm"
+        );
+        assert_eq!(
+            fork.notification_prefix,
+            "rhythm-win.io.github.eflat4617.ohmyrhythm://notification/"
+        );
+        assert_eq!(
+            fork.protocol_reg_key,
+            r"Software\Classes\rhythm-win.io.github.eflat4617.ohmyrhythm"
+        );
+        assert_ne!(fork.aumid, upstream.aumid);
+        assert_ne!(fork.protocol_reg_key, upstream.protocol_reg_key);
+        assert_ne!(
+            fork.protocol_command_reg_key,
+            upstream.protocol_command_reg_key
+        );
+        let token = "cd".repeat(32);
+        let upstream_click = format!("{}{token}", upstream.notification_prefix);
+        assert_eq!(fork.notification_token_from_uri(&upstream_click), None);
+
+        let validation = WindowsIdentity::from_config(
+            &format!("{identifier}.validation"),
+            Some("Rhythm Validation"),
+        );
+        assert_eq!(
+            validation.aumid,
+            "io.github.eflat4617.ohmyrhythm.validation"
+        );
+        assert_ne!(validation.protocol_reg_key, fork.protocol_reg_key);
+        assert_ne!(validation.shortcut_filename, fork.shortcut_filename);
+    }
+
+    #[test]
     fn unusual_identifiers_still_produce_valid_isolated_schemes() {
         for identifier in ["", "   ", "///", "Com.Example.Rhythm Test/빌드"] {
             let scheme = protocol_scheme(identifier);
-            assert_ne!(scheme, PRODUCTION_PROTOCOL_SCHEME);
+            assert_ne!(scheme, UPSTREAM_PROTOCOL_SCHEME);
             assert!(scheme.starts_with("rhythm-win."));
             assert!(scheme.chars().all(|ch| ch.is_ascii_lowercase()
                 || ch.is_ascii_digit()

@@ -69,6 +69,7 @@ pub struct TaskOutcome {
     pub cancelled: bool,
 }
 impl Controller {
+    #[cfg(test)]
     pub fn new() -> Arc<Self> {
         Self::with_connector(cybercampus::Connector::native())
     }
@@ -332,7 +333,7 @@ impl Controller {
         }
         self.update(None, &mode, 0, "동기화를 준비하고 있습니다.");
         let controller = self.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let _lease = lease;
             let id = source.definition.id.clone();
             let mut outcome = controller
@@ -385,7 +386,7 @@ impl Controller {
         })?;
         self.update(None, "resource", 0, "첨부 자료를 다시 내려받고 있습니다.");
         let controller = self.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let _lease = lease;
             let result = async {
                 if cybercampus::owns(&resource.url) {

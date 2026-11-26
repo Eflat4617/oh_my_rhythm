@@ -344,6 +344,15 @@ pub fn public_ip(address: IpAddr) -> bool {
                 return public_ip(IpAddr::V4(ipv4));
             }
             let segments = ip.segments();
+            // NAT64's well-known prefix 64:ff9b::/96 (RFC 6052): an IPv6-only
+            // network (most mobile carriers) hands an IPv4-only host back as
+            // this prefix plus its IPv4 address. It is as public as the IPv4
+            // address it carries, and a private one stays refused.
+            if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                let [a, b] = segments[6].to_be_bytes();
+                let [c, d] = segments[7].to_be_bytes();
+                return public_ip(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)));
+            }
             // Permit only ordinary global unicast; exclude documentation, local,
             // multicast and transition mechanisms which could tunnel private IPv4.
             (segments[0] & 0xe000) == 0x2000
@@ -406,6 +415,21 @@ mod tests {
             assert!(!public_ip(value.parse().unwrap()), "{value}");
         }
         assert!(public_ip("163.239.1.1".parse().unwrap()));
+        // NAT64 (RFC 6052): a mobile network's synthesized address is judged
+        // by the IPv4 address inside it.
+        for value in ["64:ff9b::a3ef:34e", "64:ff9b::163.239.3.78"] {
+            assert!(public_ip(value.parse().unwrap()), "{value}");
+        }
+        for value in [
+            "64:ff9b::10.1.2.3",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::192.168.1.1",
+            "64:ff9b::100.64.0.1",
+            "64:ff9b:1::163.239.3.78",
+            "64:ff9a::163.239.3.78",
+        ] {
+            assert!(!public_ip(value.parse().unwrap()), "{value}");
+        }
         assert!(validate_url(
             &Url::parse("https://www.sogang.ac.kr/api/api/v1/mainKo/BbsData?pkId=1").unwrap()
         )

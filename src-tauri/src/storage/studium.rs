@@ -202,6 +202,36 @@ impl Store {
         Ok(interval_minutes)
     }
 
+    /// "집중과 함께 쓰기" (schema 48, DECISIONS D41): the saved choice only.
+    /// What it turns on also needs the planner and studium extensions
+    /// (`crate::studium::focus::enabled`).
+    pub(crate) fn studium_focus(&self) -> Result<bool, String> {
+        self.connection
+            .query_row(
+                "SELECT focus FROM studium_preferences WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// Saves the choice. Like every other 열람실 setting it starts no seat
+    /// check and leaves targets, results and automatic checks as they are.
+    pub(crate) fn studium_save_focus(&self, enabled: bool) -> Result<bool, String> {
+        self.studium_writable()?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE studium_preferences SET focus=?1 WHERE id=1",
+                [enabled],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("저장된 열람실 설정을 확인해 주세요.".into());
+        }
+        self.studium_focus()
+    }
+
     pub fn studium_preferences(&self) -> Result<Preferences, String> {
         let mut statement = self
             .connection
@@ -324,12 +354,19 @@ impl Store {
 }
 
 #[cfg(test)]
+mod focus_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::{
-        UNDO_ALERTS, UNDO_AUTO_TRASH, UNDO_BODY_HASH, UNDO_CLOCK, UNDO_DATES, UNDO_FAVORITES,
-        UNDO_FEED, UNDO_FEED_SYNC, UNDO_INTERVAL, UNDO_KNOWN_BOARDS, UNDO_MINI_GEOMETRY,
-        UNDO_PREVIOUS_MANIFEST, UNDO_REMINDERS, UNDO_STUDIUM, UNDO_TODO_DOCUMENT, UNDO_TRASH,
+        UNDO_AI_JOBS, UNDO_ALERTS, UNDO_ASSISTANT, UNDO_AUTO_TRASH, UNDO_BLOCK_REMINDERS,
+        UNDO_BODY_HASH, UNDO_CAFETERIA, UNDO_CAMPUS, UNDO_CLOCK, UNDO_COURSE_TIMES, UNDO_DATES,
+        UNDO_DEVICE_SYNC, UNDO_FAVORITES, UNDO_FEED, UNDO_FEED_SYNC, UNDO_INTERVAL,
+        UNDO_KNOWN_BOARDS, UNDO_MINI_GEOMETRY, UNDO_NOTICE_REQUIREMENTS, UNDO_OVERLOAD_ALERTS,
+        UNDO_PREVIOUS_MANIFEST, UNDO_PROVIDER, UNDO_REASONING_EFFORT, UNDO_REMINDERS,
+        UNDO_REPLAN_ALERTS, UNDO_SEMESTER, UNDO_SERVER_FEED, UNDO_SERVER_SETTINGS, UNDO_STUDIUM,
+        UNDO_STUDIUM_FOCUS, UNDO_TODO_DOCUMENT, UNDO_TODO_TASKS, UNDO_TRASH,
     };
     use rusqlite::Connection;
 
@@ -346,7 +383,7 @@ mod tests {
         store
             .connection
             .execute_batch(
-                &format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                &format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
              DELETE FROM extension_preferences WHERE extension_id='studium';
              PRAGMA user_version=22;"),
             )
@@ -507,7 +544,7 @@ mod tests {
         store
             .connection
             .execute_batch(&format!(
-                "{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY} PRAGMA user_version=29;"
+                "{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY} PRAGMA user_version=29;"
             ))
             .unwrap();
         drop(store);
@@ -532,7 +569,7 @@ mod tests {
         let path = directory.path().join("db");
         let store = opened(&path);
         store.connection.execute_batch(
-            &format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY} CREATE TABLE studium_mini_geometry(sentinel TEXT);
+            &format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY} CREATE TABLE studium_mini_geometry(sentinel TEXT);
              INSERT INTO studium_mini_geometry VALUES('keep'); PRAGMA user_version=29;"),
         ).unwrap();
         drop(store);
@@ -707,7 +744,7 @@ mod tests {
         store.studium_save_auto_interval(18).unwrap();
         store
             .connection
-            .execute_batch(&format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES} PRAGMA user_version=27;"))
+            .execute_batch(&format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES} PRAGMA user_version=27;"))
             .unwrap();
         drop(store);
         let upgraded = Store::open(&path).unwrap();
@@ -735,7 +772,7 @@ mod tests {
         store
             .connection
             .execute_batch(&format!(
-                "{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}
+                "{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}
              CREATE TABLE studium_favorite_seats(sentinel TEXT);
              INSERT INTO studium_favorite_seats VALUES('keep');
              PRAGMA user_version=27;"
@@ -842,7 +879,7 @@ mod tests {
             .connection
             .execute_batch(
                 &format!("UPDATE settings SET theme='dark',clock_format='24h',auto_trash_months=3;
-                 {UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}
+                 {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}
                  PRAGMA user_version=26;"),
             )
             .unwrap();
@@ -868,7 +905,7 @@ mod tests {
         store.studium_save_auto_interval(17).unwrap();
         store
             .connection
-            .execute_batch(&format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES} PRAGMA user_version=26;"))
+            .execute_batch(&format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES} PRAGMA user_version=26;"))
             .unwrap();
         drop(store);
         // An unexpected pre-existing column makes 027 fail instead of silently
@@ -1072,6 +1109,7 @@ mod tests {
         store.studium_save_auto_interval(14).unwrap();
         let favorites = store.studium_save_favorites("18", &[174, 2]).unwrap();
         store.studium_save_mini_geometry(&geometry()).unwrap();
+        store.studium_save_focus(true).unwrap();
         store.backup_to(&backup).unwrap();
         let restored = Store::open(&backup).unwrap();
         let preferences = restored.studium_preferences().unwrap();
@@ -1080,6 +1118,7 @@ mod tests {
         assert_eq!(restored.studium_auto_interval().unwrap(), 14);
         assert_eq!(restored.studium_favorites().unwrap(), favorites);
         assert_eq!(restored.studium_mini_geometry().unwrap(), Some(geometry()));
+        assert!(restored.studium_focus().unwrap());
         assert_eq!(restored.connection.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'studium_%'", [], |row| row.get::<_, i64>(0),
         ).unwrap(), 7);
@@ -1091,8 +1130,9 @@ mod tests {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        // No durable automatic-enabled/job/result state is introduced.
-        assert_eq!(columns, ["id", "view_room", "interval_minutes"]);
+        // No durable automatic-enabled/job/result state is introduced; 048's
+        // "집중과 함께 쓰기" is a preference.
+        assert_eq!(columns, ["id", "view_room", "interval_minutes", "focus"]);
         let favorite_columns = restored
             .connection
             .prepare("SELECT name FROM pragma_table_info('studium_favorite_seats') ORDER BY cid")

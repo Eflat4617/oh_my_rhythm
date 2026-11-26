@@ -20,8 +20,10 @@ const INDEX: &str = "/ilos/index.acl";
 /// `index.acl` redirects here; it is the page that opens the session cookie.
 const LOGIN_FORM: &str = "/ilos/main/member/login_form.acl";
 /// The read-only routes the connector uses. Every request path must be one of
-/// these or an editor image below `/ilosfiles/editor-file/`.
-const ROUTES: [&str; 15] = [
+/// these or an editor image below `/ilosfiles/editor-file/`. The last six are
+/// read only when the person asks (`reads.rs`, DECISIONS U35); they were
+/// identified with reference to rycont/eclass-cli.
+const ROUTES: [&str; 21] = [
     INDEX,
     LOGIN_FORM,
     LOGIN,
@@ -38,6 +40,16 @@ const ROUTES: [&str; 15] = [
     "/ilos/co/efile_download.acl",
     // `efile_download.acl` redirects the browser here for the file bytes.
     "/ilos/co/file_download_v2.acl",
+    // A course's front page, for its lecture time.
+    "/ilos/cls/st/submain/submain_form.acl",
+    // A course's 강의자료 list.
+    "/ilos/cls/st/files/files_list.acl",
+    // The notification list of all courses.
+    "/ilos/mp/notification_list.acl",
+    // A course's 강의계획서: its pop-up, the plan page and the attached file.
+    "/ilos/main/rg/regular_view_pop.acl",
+    "/ilos/main/rg/regular_view_plan.acl",
+    "/ilos/co/plan_download.acl",
 ];
 pub const CANCELLED: &str = "동기화를 중단했습니다. 저장된 자료는 유지됩니다.";
 pub const NO_LOGIN: &str = "설정의 정보원에서 사이버캠퍼스 로그인 정보를 먼저 저장해 주세요.";
@@ -220,6 +232,10 @@ fn set_cookie(value: &str) -> Option<(String, String)> {
         && name.bytes().all(|b| b.is_ascii_graphic()))
     .then(|| (name.to_owned(), value.trim().to_owned()))
 }
+/// Resolves once `cancel` is set.
+pub(crate) async fn wait_cancelled(cancel: &AtomicBool) {
+    cancelled(cancel).await
+}
 async fn cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -236,6 +252,12 @@ struct State {
 /// that another task waits on for long.
 pub struct Session {
     state: Mutex<State>,
+    /// Held by a sync for its whole run and by a read the person started
+    /// (`reads.rs`) for its requests: entering a course decides what this
+    /// session's next course requests return, so the two never interleave.
+    pub turn: Mutex<()>,
+    /// The person's read in flight.
+    pub reads: super::reads::Reads,
     /// Set when the server rejected the stored login. Automatic syncs stop
     /// retrying it (repeated failures can lock a school account) until the
     /// user saves the login again.
@@ -252,6 +274,8 @@ impl Default for Session {
                 last_request: None,
             }),
             rejected: AtomicBool::new(false),
+            turn: Mutex::new(()),
+            reads: super::reads::Reads::default(),
         }
     }
 }

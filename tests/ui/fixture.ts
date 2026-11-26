@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
-import type { CalendarTodo, ClockFormat, FeedBoardHealth, FeedStatus, NoticeDate, CybercampusTask, DocumentItem, PersonalInterest, ResourceRecord, ProactiveHistoryItem, ProactiveSettings, ProactiveActivation, StudiumMiniStatus, StudiumSeatLayout, StudiumSnapshot, Theme } from '../../src/lib/types';
+import { linuxLocalAi, linuxText, type FeatureSupport } from './linux-fixture';
+import type { CalendarTodo, ClockFormat, FeedBoardHealth, FeedStatus, NoticeDate, CybercampusCourse, CybercampusTask, DocumentItem, PersonalInterest, ResourceRecord, ProactiveHistoryItem, ProactiveSettings, ProactiveActivation, StudiumMiniStatus, StudiumSeatLayout, StudiumSnapshot, Theme } from '../../src/lib/types';
 
 // Invented regular marker origins, unrelated to the school's real floor plans.
 export function syntheticStudiumLayout(total: number): StudiumSeatLayout {
@@ -31,7 +32,7 @@ export interface FixtureOptions {
   settingsError?: boolean;
   // Controls `sogang_notices` alone; `extensions` overrides any extension.
   enabled?: boolean;
-  // Per-extension on/off; Studium stays opt-in while existing extensions default on.
+  // Per-extension on/off; Studium and the planner stay opt-in while existing extensions default on.
   extensions?: Record<string, boolean>;
   body?: string;
   unsupportedBody?: boolean;
@@ -60,6 +61,13 @@ export interface FixtureOptions {
   sourceList?: { id: string; name: string; organization: string; supported: boolean; subscribed?: boolean; group?: string | null; family?: string; last_success?: string | null; last_error?: string | null; skipped_count?: number; skipped?: { external_id: string; url: string; reason: string; skipped_at: string; archived: boolean }[]; feed?: FeedBoardHealth | null }[];
   initialNotificationsEnabled?: boolean;
   capabilitiesError?: boolean;
+  // A Linux development build: no notification server, tray host or bundled
+  // llama.cpp, login startup refused (not installed) and an open credential
+  // store (linux-fixture.ts answers otherwise).
+  linuxDevelopment?: boolean;
+  // With linuxDevelopment, what platform_capabilities' local_ai answers (linux-fixture.ts):
+  // the bundle without its llama.cpp build unless given.
+  linuxLocalAi?: FeatureSupport;
   aiModelDirectory?: string;
   aiModelDirectoryChoice?: string | null;
   aiModelDirectoryError?: boolean;
@@ -110,6 +118,8 @@ export interface FixtureOptions {
   autoUpdateFound?: boolean;
   // Saved Cybercampus login ID; `cybercampus_save_login` accepts only the password "right".
   cybercampusId?: string | null;
+  // The courses a sync with that login kept; by default one whose card states no meeting.
+  cybercampusCourses?: CybercampusCourse[];
   cybercampusTasks?: CybercampusTask[];
   calendarTodos?: CalendarTodo[];
   // Dates found in notice text; `saved: false` ones appear on the calendar only as deadlines with every notice's deadlines on.
@@ -125,11 +135,11 @@ export interface FixtureOptions {
 // Only the IPC boundary is faked: tests exercise the production Svelte build,
 // DOM reconstruction, reactivity and browser keyboard/layout behavior.
 export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
-  await page.addInitScript(({ options }: { options: FixtureOptions }) => {
+  await page.addInitScript(({ options, linuxText }: { options: FixtureOptions; linuxText: { notifications: string } }) => {
     const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const entries: DocumentItem[] = Array.from({ length: options.count ?? 2 }, (_, index) => ({
-      id: index + 1, source_id: 'computing-updates', source_name: '소프트웨어융합대학 소식',
+      id: index + 1, source_id: 'computing-updates', external_id: String(551680 + index + 1), source_name: '소프트웨어융합대학 소식',
       title: `한국어 공지 ${String(index + 1).padStart(2, '0')}`, author: '교학팀', category: index % 2 ? '학사' : '장학',
       published_at: '2026-10-24', collected_at: '2026-10-24 12:00:00', is_read: false,
       saved: options.saved ?? false, historical: true, snippet: '컴퓨터 Computer 장학금 경제 공지 본문', content_status: 'complete',
@@ -173,7 +183,7 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
       delivered_at: null, error: null, reason: null, created_at: '2026-10-27T12:00:00Z',
       updated_at: '2026-10-27T12:00:01Z', title: entries[0]?.title ?? '한국어 공지 01', category: '장학', source_id: 'computing-updates' }];
     let pendingActivation = options.pendingActivation ? copy(options.pendingActivation) : null;
-    let notificationAuthorization = options.notificationAuthorization ?? 'not_determined';
+    let notificationAuthorization = options.notificationAuthorization ?? (options.linuxDevelopment ? 'unavailable' : 'not_determined');
     const proactiveSnapshot = (consumeActivation = false) => {
       const snapshot = { settings: copy(proactiveSettings), scheduler: copy(scheduler), history: copy(history),
         notification_permission: 'unknown' as const, pending_activation: copy(pendingActivation) };
@@ -182,9 +192,9 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
     };
     const snapshot = { settings: { theme: 'light', energy_profile: 'eco', interests: '', clock_format: options.clockFormat ?? '12h', auto_trash_months: 0 },
       extensions: ([['sogang_notices', '서강대학교 공지'], ['cybercampus', '사이버캠퍼스'], ['search', '탐색'], ['saved', '보관함'],
-        ['recommendations', '나를 위한 소식'], ['week', '앞으로 7일'], ['calendar', '캘린더'], ['ai', 'AI 분류'], ['proactive', '알림·백그라운드'], ['studium', '열람실']] as const).map(([id, display_name]) => ({
+        ['recommendations', '나를 위한 소식'], ['week', '앞으로 7일'], ['calendar', '캘린더'], ['planner', '계획'], ['ai', 'AI 분류'], ['proactive', '알림·백그라운드'], ['studium', '열람실']] as const).map(([id, display_name]) => ({
         id, display_name, description: `${display_name} 설명`, available: true,
-        enabled: options.extensions?.[id] ?? (id === 'sogang_notices' ? options.enabled ?? true : id !== 'studium') })),
+        enabled: options.extensions?.[id] ?? (id === 'sogang_notices' ? options.enabled ?? true : id !== 'studium' && id !== 'planner') })),
       storage: { path: '/isolated/rhythm.sqlite3', bytes: 4096, schema_version: 5 },
       proactive: copy(proactiveSettings),
       onboarding_completed: !options.onboardingNeeded };
@@ -235,7 +245,7 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
     const similar: Record<number, ReturnType<typeof similarNotice>[]> = options.aiSimilar && options.aiEmbeddingInstalled ? { 1: [similarNotice(2, true), similarNotice(3, false)], 2: [similarNotice(1, true)], 3: [similarNotice(1, false)] } : {};
     let personalization = { profile: { university: '', department: '', study_level: '' }, interests: copy(options.initialInterests ?? []), learning_enabled: true };
     const documentFeedback = new Map<number, string>();
-    let lifecycle = { close_to_background: false, start_hidden: false, launch_at_login: false, autostart_enabled: false as boolean | null, tray_available: true };
+    let lifecycle = { close_to_background: false, start_hidden: false, launch_at_login: false, autostart_enabled: (options.linuxDevelopment ? null : false) as boolean | null, tray_available: !options.linuxDevelopment };
     const callbacks = new Map<number, (event: { event: string; id: number; payload: unknown }) => void>();
     let callbackId = 0;
     let eventId = 0;
@@ -309,15 +319,26 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
       emitReminder: (day: string) => {
         if (reminderHandler !== null) callbacks.get(reminderHandler)?.({ event: 'calendar://reminder-clicked', id: ++eventId, payload: day });
       },
-      completeSync: () => { sync = { ...sync, running: false, message: '가져오기를 마쳤습니다.', active: [] }; },
-      syncMode: (mode: string, page = 1) => { sync = { ...sync, running: true, mode, active: [board(mode, page)] }; },
+      // As the backend: a refresh that ends well leaves its source completed.
+      completeSync: () => {
+        sync = { ...sync, running: false, message: '가져오기를 마쳤습니다.', active: [] };
+        sources = sources.map((source) => source.id === syncSource ? { ...source, status: 'completed', last_error: null } : source);
+      },
+      // The job ends with the source failed, as a refresh whose requests all failed reports it.
+      failSync: (message: string) => {
+        sync = { ...sync, running: false, message, active: [] };
+        sources = sources.map((source) => source.id === syncSource ? { ...source, status: 'failed', last_error: message } : source);
+      },
+      syncMode: (mode: string, page = 1, message = sync.message) => { sync = { ...sync, running: true, mode, message, active: [board(mode, page)] }; },
       syncBoards: (ids: string[]) => { sync = { ...sync, running: true, mode: 'refresh', active: ids.map((id) => board('historical', 1, id)) }; } };
     let calendarTodos = copy(options.calendarTodos ?? []);
     const noticeDates = copy(options.noticeDates ?? []);
     let calendarAllDeadlines = options.calendarAllDeadlines ?? false;
     const noticeDate = ({ saved: _, ...date }: NonNullable<FixtureOptions['noticeDates']>[number]): NoticeDate => ({ end_day: null, end_time: null, ...date });
-    let calendarId = Math.max(0, ...calendarTodos.map((todo) => todo.id));
-    const cybercampus = { id: options.cybercampusId ?? null, rejected: false, courses: options.cybercampusId ? [{ course_key: 'A1', name: '자료구조실습', year: 2026, term: '3' }] : [] };
+    // Todos are planner tasks: new ones get a UUIDv7-shaped id.
+    let calendarId = calendarTodos.length;
+    const syncedCourses = options.cybercampusCourses ?? [{ course_key: 'A1', name: '자료구조실습', year: 2026, term: '3', meeting: null }];
+    const cybercampus = { id: options.cybercampusId ?? null, rejected: false, courses: options.cybercampusId ? syncedCourses : [] };
     Object.assign(window, { isTauri: true, __fixture: fixture, __TAURI_EVENT_PLUGIN_INTERNALS__: {
       unregisterListener: (event: string, id: number) => {
         if (event === 'updater://progress') updaterHandler = null;
@@ -375,10 +396,23 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
           case 'platform_capabilities': {
             if (options.capabilitiesError) throw '사용 가능 여부를 확인하지 못했습니다.';
             const granted = ['authorized', 'granted', 'provisional', 'ephemeral'].includes(notificationAuthorization);
+            const native = !options.linuxDevelopment;
+            const nativeOnly = (reason: string) => ({ available: native, supported: native, reason: native ? null : reason });
             return {
-              notifications: { available: granted, reason: granted ? null : '운영체제의 알림 설정에서 Rhythm 알림을 허용해 주세요.' },
-              restore: { available: !options.restoreSupportError, reason: options.restoreSupportError ?? null },
-              updater: { available: Boolean(options.updaterConfigured), reason: options.updaterConfigured ? null : '새 버전을 내려받아 직접 설치합니다.' },
+              // Linux sends notifications through the desktop's notification server (DECISIONS D79): supported, and
+              // unavailable without one (linux-fixture.ts answers for a server).
+              notifications: { available: granted, supported: true, reason: granted ? null : native ? '운영체제의 알림 설정에서 Rhythm 알림을 허용해 주세요.' : linuxText.notifications },
+              restore: { available: !options.restoreSupportError, supported: true, reason: options.restoreSupportError ?? null },
+              // Linux never updates in the app (DECISIONS D82): a new .deb goes over the installed one.
+              updater: native ? { available: Boolean(options.updaterConfigured), supported: true, reason: options.updaterConfigured ? null : '새 버전을 내려받아 직접 설치합니다.' } : { available: false, supported: false, reason: linuxText.updater },
+              // Linux has both (DECISIONS D80): here a desktop without a tray host and a development build
+              // (linux-fixture.ts answers for a host and an installed app).
+              tray: native ? nativeOnly('') : { available: false, supported: true, reason: linuxText.trayNoHost },
+              autostart: native ? nativeOnly('') : { available: false, supported: true, reason: linuxText.autostartNotInstalled },
+              // Linux keeps logins in Secret Service (DECISIONS D78); linux-fixture.ts closes it.
+              credentials: { available: true, supported: true, reason: null },
+              local_ai: native ? nativeOnly('') : options.linuxLocalAi,
+              document_picker: { available: false, supported: false, reason: '데스크톱 앱은 운영체제의 파일 대화상자로 저장 위치와 파일을 고릅니다.' },
             };
           }
           case 'backup_inspect':
@@ -840,13 +874,13 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
           case 'cybercampus_status': return copy(cybercampus);
           case 'cybercampus_save_login':
             if (args.password !== 'right') { cybercampus.rejected = true; throw '사이버캠퍼스 로그인에 실패했습니다. 아이디와 비밀번호를 확인해 다시 저장해 주세요.'; }
-            Object.assign(cybercampus, { id: args.id, rejected: false, courses: [{ course_key: 'A1', name: '자료구조실습', year: 2026, term: '3' }] });
+            Object.assign(cybercampus, { id: args.id, rejected: false, courses: syncedCourses });
             return copy(cybercampus);
           case 'cybercampus_forget_login': cybercampus.id = null; return copy(cybercampus);
           case 'cybercampus_tasks': return copy(options.cybercampusTasks ?? []);
           // Mirrors storage/calendar: inclusive range, untimed first, then time and id.
           case 'calendar_todos': return copy(calendarTodos.filter((todo) => todo.day >= args.from && todo.day <= args.to)
-            .sort((a, b) => a.day.localeCompare(b.day) || Number(a.time !== null) - Number(b.time !== null) || (a.time ?? '').localeCompare(b.time ?? '') || a.id - b.id));
+            .sort((a, b) => a.day.localeCompare(b.day) || Number(a.time !== null) - Number(b.time !== null) || (a.time ?? '').localeCompare(b.time ?? '') || a.id.localeCompare(b.id)));
           // Mirrors storage/notice_dates: saved notices' dates, plus every deadline when chosen.
           case 'calendar_notice_dates': return { all_deadlines: calendarAllDeadlines, dates: noticeDates
             // A multi-day date overlapping the range is included.
@@ -856,7 +890,7 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
           case 'notice_dates': return noticeDates.filter((date) => date.document_id === args.documentId).map(noticeDate);
           case 'calendar_create_todo': {
             if (!args.todo.title.trim()) throw '할 일 제목은 1자에서 200자 사이로 입력해 주세요.';
-            const todo = { id: ++calendarId, title: args.todo.title.trim(), day: args.todo.day, time: args.todo.time || null, memo: args.todo.memo.trim(), done: false, document_id: args.todo.document_id ?? null, reminder_minutes: args.todo.reminder_minutes ?? null };
+            const todo = { id: `01937000-0000-7000-8000-${(0xc00 + ++calendarId).toString(16).padStart(12, '0')}`, title: args.todo.title.trim(), day: args.todo.day, time: args.todo.time || null, memo: args.todo.memo.trim(), done: false, document_id: args.todo.document_id ?? null, reminder_minutes: args.todo.reminder_minutes ?? null };
             calendarTodos.push(todo);
             return copy(todo);
           }
@@ -879,7 +913,10 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
             if (!todos && !deadlines) throw '내보낼 할 일이나 마감이 없습니다.';
             return { todos, deadlines };
           }
-          default: throw `테스트에서 예상하지 않은 명령: ${command}`;
+          default:
+            // planner-fixture.ts answers the planner's commands when a test installed it.
+            if (command.startsWith('planner_') && (window as any).__plannerFixture) return (window as any).__plannerFixture.invoke(command, args, snapshot.extensions);
+            throw `테스트에서 예상하지 않은 명령: ${command}`;
         }
       },
     } });
@@ -887,7 +924,7 @@ export async function mockDesktop(page: Page, options: FixtureOptions = {}) {
     // synchronous-looking `window.confirm` returns an always-truthy Promise.
     window.alert = (text?: unknown) => { void (window as any).__TAURI_INTERNALS__.invoke('plugin:dialog|message', { message: String(text) }); };
     window.confirm = (async (text?: unknown) => 'Ok' === await (window as any).__TAURI_INTERNALS__.invoke('plugin:dialog|message', { message: String(text), buttons: 'OkCancel' })) as unknown as typeof window.confirm;
-  }, { options });
+  }, { options: { ...options, linuxLocalAi: options.linuxLocalAi ?? linuxLocalAi('missing') }, linuxText });
 }
 
 export async function callCount(page: Page, command: string) {
@@ -895,12 +932,12 @@ export async function callCount(page: Page, command: string) {
 }
 
 /** Reports a later refresh step from the mocked backend, as `archive_status` would. */
-export async function syncMode(page: Page, mode: string, step = 1) {
-  await page.evaluate(({ mode, step }) => {
+export async function syncMode(page: Page, mode: string, step = 1, message?: string) {
+  await page.evaluate(({ mode, step, message }) => {
     // addInitScript installs this test fixture on the page's window.
-    const pageWindow = window as unknown as { __fixture: { syncMode: (mode: string, step: number) => void } };
-    pageWindow.__fixture.syncMode(mode, step);
-  }, { mode, step });
+    const pageWindow = window as unknown as { __fixture: { syncMode: (mode: string, step: number, message?: string) => void } };
+    pageWindow.__fixture.syncMode(mode, step, message);
+  }, { mode, step, message });
 }
 
 type DialogWindow = Window & { __fixture: { dialogs: string[]; dialogAnswers: ('ok' | 'cancel')[] } };

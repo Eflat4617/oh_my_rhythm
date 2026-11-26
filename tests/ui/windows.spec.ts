@@ -17,7 +17,8 @@ test('Windows build offers manual installer updates without invoking updater com
   await page.goto('/');
   await openSettings(page, '데이터 및 정보');
   const updater = page.locator('#about');
-  await expect(updater).toContainText('최신 Windows 설치 파일을 내려받습니다.');
+  await expect(updater).toContainText('새 Windows 설치 파일을 받거나 직접 빌드합니다.');
+  await expect(updater).toContainText('원본 Rhythm의 릴리스는 데이터 폴더가 다른 별도 앱이라 이 앱을 업데이트하지 않습니다.');
   await expect(updater).toContainText('트레이 메뉴에서 완전히 종료');
   await expect(updater).not.toContainText('DMG');
   await expect(updater.getByRole('button', { name: '업데이트 확인', exact: true })).toHaveCount(0);

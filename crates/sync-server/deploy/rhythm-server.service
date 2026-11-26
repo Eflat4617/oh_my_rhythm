@@ -1,0 +1,81 @@
+# Rhythm's server with accounts as a systemd service (docs/SYNC.md, "Running a
+# server with accounts"; PHASE8-PLAN §2.9). The supervisor listens on
+# 127.0.0.1:7820 only and speaks plain HTTP: a TLS reverse proxy (Caddy, the
+# Caddyfile beside this file) publishes it. It starts one rhythm-core-host per
+# account and, when notices wait, one llama-server; both are its children and
+# share this unit's user, limits and sandbox.
+#
+# Before the first start: the user and the directories, `init --accounts`, the
+# binaries in /usr/lib/rhythm-server, and the secret files in
+# /etc/rhythm-server/private (the service's user, 0600).
+# Run the account and model commands as the service's user with the same data
+# directory and pepper.
+
+[Unit]
+Description=Rhythm server (accounts and their cores)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=rhythm
+Group=rhythm
+Environment=RHYTHM_SYNC_DATA_DIR=/var/lib/rhythm
+Environment=RHYTHM_SYNC_PEPPER=/etc/rhythm-server/private/pepper
+# The pepper, the push provider's service account and the operator's AI key sit
+# outside the data directory, in a folder only the service's user can read
+# (0700, files 0600). systemd's LoadCredential is not used: systemd 255 hands a
+# non-root service its credentials as root-owned 0440 files with an ACL, which
+# the server's owner-only check refuses.
+ExecStart=/usr/lib/rhythm-server/rhythm-sync-server serve --listen 127.0.0.1:7820 \
+    --core-host /usr/lib/rhythm-server/rhythm-core-host \
+    --llama /usr/lib/rhythm-server/llama/llama-server \
+    --feed \
+    --fcm /etc/rhythm-server/private/fcm.json \
+    --ai-key /etc/rhythm-server/private/ai-key
+# SIGTERM lets requests in flight finish for up to ten seconds.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+# 2: a usage error; 3: another server holds the data directory.
+RestartPreventExitStatus=2 3
+
+StateDirectory=rhythm
+StateDirectoryMode=0700
+UMask=0077
+
+# A machine shared with other services: the embedding model (about 1.8 GB),
+# the cores and the supervisor stay under this, and below the other services
+# in the scheduler. No core dump can hold an account's key.
+MemoryMax=3500M
+CPUQuota=150%
+Nice=5
+LimitCORE=0
+
+# The cores reach the school, the AI provider and the push provider, so
+# outbound addresses are not restricted; everything else is as narrow as the
+# one-space unit.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

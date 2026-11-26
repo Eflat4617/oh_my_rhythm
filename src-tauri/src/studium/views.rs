@@ -14,12 +14,33 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+// The mini window is desktop-only.
+#[cfg(desktop)]
+use tauri::{PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{oneshot, Notify};
 
 pub(crate) const MINI_WINDOW: &str = "studium-mini";
+/// What the main window hears when the mini window's 집중 화면 열기 asks for
+/// the focus page (PHASE4-PLAN §2.3); it carries nothing.
+pub(crate) const OPEN_FOCUS: &str = "studium://open-focus";
+
+/// Where `studium_mini_show_main` takes the main window: just to the front,
+/// or to the focus page as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainTarget {
+    Window,
+    Focus,
+}
+impl MainTarget {
+    pub(crate) fn parse(target: Option<&str>) -> Result<Self, String> {
+        match target {
+            None => Ok(Self::Window),
+            Some("focus") => Ok(Self::Focus),
+            Some(_) => Err("열 화면을 확인해 주세요.".into()),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct MiniStatus {
@@ -321,6 +342,12 @@ impl Views {
         .await
     }
 
+    /// "집중과 함께 쓰기" with the planner and studium on.
+    fn focus_enabled(&self) -> Result<bool, String> {
+        let store = self.store.lock().map_err(|_| "설정 잠금 오류")?;
+        super::focus::enabled(&store)
+    }
+
     fn enabled(&self) -> Result<(), String> {
         self.gate.ensure_open()?;
         if self.shutdown.load(Ordering::Acquire) {
@@ -367,6 +394,13 @@ impl Views {
         result
     }
 
+    /// A phone shows one window; the mini window is desktop-only.
+    #[cfg(mobile)]
+    fn open_now(self: &Arc<Self>, _generation: u64) -> Result<MiniStatus, String> {
+        Err("휴대폰 앱에서는 미니 창을 열 수 없습니다.".into())
+    }
+
+    #[cfg(desktop)]
     fn open_now(self: &Arc<Self>, generation: u64) -> Result<MiniStatus, String> {
         let geometry = {
             let store = self.store.lock().map_err(|_| "설정 잠금 오류")?;
@@ -588,7 +622,7 @@ impl Views {
         };
         if let Some(window) = window {
             if window.destroy().is_err() {
-                let _ = window.set_always_on_top(false);
+                let _ = always_on_top(&window, false);
                 if let Ok(mut state) = self.windows.lock() {
                     if state.matches(ticket) {
                         state.open = true;
@@ -630,9 +664,7 @@ impl Views {
                 .app
                 .get_webview_window(MINI_WINDOW)
                 .ok_or("미니 창이 열려 있지 않습니다.")?;
-            window
-                .set_always_on_top(enabled)
-                .map_err(|_| "항상 위 표시를 바꾸지 못했습니다.")?;
+            always_on_top(&window, enabled).map_err(|_| "항상 위 표시를 바꾸지 못했습니다.")?;
             let mut state = owner.windows.lock().map_err(|_| "미니 창 상태 잠금 오류")?;
             if !state.open {
                 return Err("미니 창이 열려 있지 않습니다.".into());
@@ -645,6 +677,17 @@ impl Views {
         })
         .await
     }
+}
+
+/// Keeps the mini window above others. Phones have no such window state.
+#[cfg(desktop)]
+fn always_on_top(window: &tauri::WebviewWindow, enabled: bool) -> tauri::Result<()> {
+    window.set_always_on_top(enabled)
+}
+
+#[cfg(mobile)]
+fn always_on_top(_window: &tauri::WebviewWindow, _enabled: bool) -> tauri::Result<()> {
+    Err(tauri::Error::WindowNotFound)
 }
 
 struct WorkerFinish(Arc<Worker>);
@@ -822,12 +865,14 @@ fn geometry(window: &WebviewWindow) -> Option<MiniGeometry> {
     })
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_open_mini(
     state: tauri::State<'_, AppState>,
 ) -> Result<MiniStatus, String> {
     state.studium_views.open().await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_close_mini(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
@@ -837,6 +882,7 @@ pub(crate) async fn studium_close_mini(state: tauri::State<'_, AppState>) -> Res
     }
     Ok(())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_mini_status(
     state: tauri::State<'_, AppState>,
@@ -844,6 +890,7 @@ pub(crate) async fn studium_mini_status(
     let _lease = state.operation_gate.shared().await?;
     state.studium_views.status()
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_mini_set_on_top(
     state: tauri::State<'_, AppState>,
@@ -851,18 +898,32 @@ pub(crate) async fn studium_mini_set_on_top(
 ) -> Result<MiniStatus, String> {
     state.studium_views.set_on_top(enabled).await
 }
+/// Brings the main window forward. With `target` `focus` (the mini window's
+/// 집중 화면 열기) it then raises [`OPEN_FOCUS`] in the main window while
+/// "집중과 함께 쓰기", the planner and studium are on; otherwise the window
+/// only comes forward. Like every display operation it requests no seats.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_mini_show_main(
     state: tauri::State<'_, AppState>,
+    target: Option<String>,
 ) -> Result<(), String> {
+    let target = MainTarget::parse(target.as_deref())?;
     let _lease = state.operation_gate.shared().await?;
     state.studium_views.enabled()?;
     state
         .studium_views
-        .on_main(|owner| {
+        .on_main(move |owner| {
             owner.enabled()?;
             crate::core::lifecycle::show_main_window(&owner.app)
-                .map_err(|_| "Rhythm 창을 열지 못했습니다.".into())
+                .map_err(|_| "Rhythm 창을 열지 못했습니다.")?;
+            if target == MainTarget::Focus && owner.focus_enabled()? {
+                owner
+                    .app
+                    .emit_to(crate::core::lifecycle::MAIN_WINDOW, OPEN_FOCUS, ())
+                    .map_err(|_| "집중 화면을 열지 못했습니다.")?;
+            }
+            Ok(())
         })
         .await
 }

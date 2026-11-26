@@ -1,10 +1,79 @@
 [workspace]
-members = ["src-tauri", "crates/collector", "crates/embed", "crates/feed", "crates/sources"]
+members = [
+  "src-tauri",
+  "crates/collector",
+  "crates/embed",
+  "crates/feed",
+  "crates/sources",
+  # Device sync's shared core (docs/SYNC.md).
+  "crates/device-sync",
+  # Device sync's server (docs/SYNC.md "Running the server").
+  "crates/sync-server",
+  # One account's Rhythm core on a server with accounts (docs/SYNC.md).
+  "crates/core-host",
+  # The planner core imported from oh_my_date (docs/planner/README.md).
+  "crates/planner/domain",
+  "crates/planner/scheduler",
+  "crates/planner/recurrence",
+  "crates/planner/store",
+  "crates/planner/app",
+  "crates/planner/server",
+  "crates/planner/llm",
+]
 exclude = ["src-tauri/vendor/mac-usernotifications"]
-resolver = "2"
+# MSRV-aware resolution (the planner core's choice): every member declares
+# rust-version 1.90, so `cargo update` keeps to versions that build on it.
+resolver = "3"
 
 [patch.crates-io]
 mac-usernotifications = { path = "src-tauri/vendor/mac-usernotifications" }
+
+# The workspace tables below are the planner core's (crates/planner), carried
+# over from its own workspace. Only crates that write `*.workspace = true`
+# use them; Rhythm's crates set their package fields and dependencies
+# themselves and stay unaffected. The core's lints are in each planner
+# crate's manifest instead: a `[workspace.lints]` table makes Cargo warn about
+# every member without a `[lints]` table.
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+ohmydate-domain = { path = "crates/planner/domain" }
+ohmydate-recurrence = { path = "crates/planner/recurrence" }
+ohmydate-scheduler = { path = "crates/planner/scheduler" }
+ohmydate-store = { path = "crates/planner/store" }
+ohmydate-app = { path = "crates/planner/app" }
+ohmydate-llm = { path = "crates/planner/llm" }
+
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+getrandom = "0.4.3"
+jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+jsonschema = { version = "0.61.2", default-features = false }
+proptest = { version = "1", default-features = false, features = ["std"] }
+# 0.42 in oh_my_date. Both bundle SQLite through libsqlite3-sys, which links
+# `sqlite3`, so a workspace may hold only one of them: the planner uses
+# Rhythm's 0.38.
+rusqlite = { version = "0.38.0", features = ["bundled"] }
+ryu-js = "1.0.3"
+serde = "1.0.229"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11.1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
+unicode-normalization = "0.1.26"
+
+# Keep development target directories small: line tables for the workspace,
+# no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 strip = true

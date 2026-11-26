@@ -10,6 +10,16 @@
       "file": "llama-b12068-bin-win-cpu-x64.zip",
       "bytes": 24609139,
       "sha256": "0d7099439d489de2921e23c16a27cc432e48ad14d6fe80406187368b3928ce43"
+    },
+    "linux-cpu": {
+      "file": "llama-b12068-bin-ubuntu-x64.tar.gz",
+      "bytes": 22934017,
+      "sha256": "b24315bd9efc79bee5df80bf8f8f3528f7962940681f80ad9fcc10e5ff6b20b5"
+    },
+    "linux-arm64-cpu": {
+      "file": "llama-b12068-bin-ubuntu-arm64.tar.gz",
+      "bytes": 18617125,
+      "sha256": "eb4224b3cca7473780ea9072fd18645945b622fe70e3e3f4d56a0c6039637504"
     }
   }
 }

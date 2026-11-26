@@ -6,10 +6,10 @@ use crate::storage::Store;
 use base64::Engine;
 use std::sync::{atomic::AtomicUsize, Arc, Mutex};
 
-const COURSE: &str = "A202631099990101";
-const PDF: &[u8] = b"%PDF-1.4\nsynthetic course file\n%%EOF\n";
+pub(crate) const COURSE: &str = "A202631099990101";
+pub(crate) const PDF: &[u8] = b"%PDF-1.4\nsynthetic course file\n%%EOF\n";
 
-fn fixture(name: &str) -> String {
+pub(crate) fn fixture(name: &str) -> String {
     std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/archive/cybercampus/fixtures")
@@ -26,9 +26,9 @@ const FIRST_VIEW: &str = r#"<div class="view_title"><span class="font_headline2"
 
 #[derive(Clone, Debug)]
 pub(crate) struct Recorded {
-    path: String,
-    query: Option<String>,
-    form: Vec<(String, String)>,
+    pub(crate) path: String,
+    pub(crate) query: Option<String>,
+    pub(crate) form: Vec<(String, String)>,
 }
 /// A scripted eClass: a session cookie from the index page, a login that
 /// accepts one password, and the fixture pages for two courses.
@@ -40,6 +40,9 @@ pub(crate) struct Fake {
     expire_after: Mutex<Option<usize>>,
     session: Mutex<Option<String>>,
     notice_list: Mutex<Option<String>>,
+    /// Answers that replace a logged-in route's, by path or by
+    /// `<path>#<entered course>` (`reads_tests.rs`).
+    overrides: Mutex<std::collections::HashMap<String, Response>>,
 }
 impl Fake {
     pub(crate) fn requests(&self) -> Vec<Recorded> {
@@ -48,11 +51,17 @@ impl Fake {
     fn count(&self, path: &str) -> usize {
         self.requests().iter().filter(|r| r.path == path).count()
     }
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.requests.lock().unwrap().clear();
     }
+    pub(crate) fn answer(&self, key: &str, response: Response) {
+        self.overrides
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), response);
+    }
 }
-fn page(body: impl Into<String>) -> Response {
+pub(crate) fn page(body: impl Into<String>) -> Response {
     Response {
         status: 200,
         mime: Some("text/html".into()),
@@ -138,6 +147,16 @@ impl client::Http for Fake {
             });
         }
         drop(expire);
+        {
+            let overrides = self.overrides.lock().unwrap();
+            let entered = format!("{}#{}", url.path(), self.last_course());
+            if let Some(response) = overrides
+                .get(&entered)
+                .or_else(|| overrides.get(url.path()))
+            {
+                return Ok(response.clone());
+            }
+        }
         Ok(match url.path() {
             "/ilos/main/rg/regular_register_list_form.acl" => page(fixture("terms.html")),
             "/ilos/main/rg/regular_register_list.acl" => {
@@ -202,6 +221,33 @@ impl client::Http for Fake {
                 _ => page(""),
             },
             "/ilos/mp/todo_list.acl" => page(fixture("todo.html")),
+            "/ilos/cls/st/submain/submain_form.acl" => {
+                page(fixture(if self.last_course() == COURSE {
+                    "submain.html"
+                } else {
+                    "submain_online.html"
+                }))
+            }
+            "/ilos/cls/st/files/files_list.acl" => page(fixture(if self.last_course() == COURSE {
+                "files_list.html"
+            } else {
+                "files_empty.html"
+            })),
+            "/ilos/mp/notification_list.acl" => page(fixture("notification_list.html")),
+            "/ilos/main/rg/regular_view_pop.acl" => page("<html><body>pop</body></html>"),
+            "/ilos/main/rg/regular_view_plan.acl" => {
+                page(fixture(if field(&form, "KJKEY") == COURSE {
+                    "syllabus_plan.html"
+                } else {
+                    "syllabus_empty.html"
+                }))
+            }
+            "/ilos/co/plan_download.acl" => Response {
+                status: 200,
+                mime: Some("application/pdf".into()),
+                bytes: PDF.to_vec(),
+                ..Response::default()
+            },
             other => panic!("unexpected request {other}"),
         })
     }
@@ -217,14 +263,14 @@ impl Fake {
     }
 }
 
-struct Setup {
+pub(crate) struct Setup {
     _directory: tempfile::TempDir,
-    root: std::path::PathBuf,
-    store: SharedStore,
-    connector: Connector,
-    fake: Fake,
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) store: SharedStore,
+    pub(crate) connector: Connector,
+    pub(crate) fake: Fake,
 }
-fn setup(password: Option<&str>) -> Setup {
+pub(crate) fn setup(password: Option<&str>) -> Setup {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_path_buf();
     let store = Store::open(&root.join("rhythm.sqlite3")).unwrap();
@@ -246,7 +292,7 @@ fn setup(password: Option<&str>) -> Setup {
         fake: Fake::default(),
     }
 }
-async fn run(setup: &Setup) -> Result<(), String> {
+pub(crate) async fn run(setup: &Setup) -> Result<(), String> {
     let mut current = with_store(&setup.store, |s| s.source(SOURCE_ID)).unwrap();
     let bytes = AtomicU64::new(0);
     sync(
@@ -319,6 +365,25 @@ async fn sync_archives_course_notices_files_and_deadlines() {
     assert_eq!(
         courses.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["자료구조실습", "확률과통계"]
+    );
+    // Each course keeps the meeting its card states, for the 학기 timetable.
+    assert_eq!(
+        courses
+            .iter()
+            .map(|c| c.meeting.clone().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            CourseMeeting {
+                weekdays: vec![1, 3],
+                start: "10:30".into(),
+                end: "11:45".into()
+            },
+            CourseMeeting {
+                weekdays: vec![4],
+                start: "15:00".into(),
+                end: "17:45".into()
+            }
+        ]
     );
     let tasks = store.cybercampus_tasks().unwrap();
     let task = |id: &str| tasks.iter().find(|t| t.item_id == id).unwrap();
@@ -444,6 +509,72 @@ async fn a_rejected_login_is_not_retried_automatically() {
 }
 
 #[tokio::test]
+async fn a_login_is_saved_only_after_eclass_accepts_it() {
+    let connector = Connector::memory();
+    let fake = Fake::default();
+    let wrong = Credentials::new("20990001", "wrong").unwrap();
+    assert!(save_login(&connector, &fake, &wrong).await.is_err());
+    assert_eq!(connector.vault.load().unwrap(), None);
+    let right = Credentials::new("20990001", "right").unwrap();
+    save_login(&connector, &fake, &right).await.unwrap();
+    assert_eq!(connector.vault.load().unwrap(), Some(right));
+    assert_eq!(fake.count("/ilos/lo/login.acl"), 2);
+}
+
+#[tokio::test]
+async fn a_closed_credential_store_refuses_a_login_before_eclass() {
+    // Linux's Secret Service, missing or locked (DECISIONS D78): the refusal
+    // is the sentence the settings show, and eClass sees nothing.
+    for reason in [
+        crate::platform_support::SECRET_SERVICE_MISSING,
+        crate::platform_support::SECRET_SERVICE_LOCKED,
+    ] {
+        let connector = Connector {
+            session: Session::unpaced(),
+            vault: Vault::closed(reason),
+            server: std::sync::Arc::default(),
+        };
+        let fake = Fake::default();
+        let credentials = Credentials::new("20990001", "right").unwrap();
+        assert_eq!(
+            save_login(&connector, &fake, &credentials).await,
+            Err(reason.to_owned())
+        );
+        assert!(fake.requests().is_empty());
+        assert_eq!(connector.vault.load(), Err(reason.to_owned()));
+    }
+}
+
+/// What one sync with `connector`'s saved login did against a fresh fake
+/// eClass and archive. The isolated Secret Service check
+/// (`credential_store_linux/secret_service_tests.rs`) brings the real vault.
+#[cfg(target_os = "linux")]
+pub(crate) struct Synced {
+    pub(crate) result: Result<(), String>,
+    pub(crate) logins: usize,
+    pub(crate) courses: usize,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn sync_saved_login(connector: Connector) -> Synced {
+    let mut setup = setup(None);
+    setup.connector = connector;
+    let result = run(&setup).await;
+    let courses = setup
+        .store
+        .lock()
+        .unwrap()
+        .cybercampus_courses()
+        .unwrap()
+        .len();
+    Synced {
+        result,
+        logins: setup.fake.count("/ilos/lo/login.acl"),
+        courses,
+    }
+}
+
+#[tokio::test]
 async fn sync_without_a_saved_login_makes_no_request() {
     let setup = setup(None);
     assert_eq!(run(&setup).await.unwrap_err(), client::NO_LOGIN);
@@ -505,16 +636,42 @@ mod parsing {
                 .collect::<Vec<_>>(),
             ["2026^3", "2026^1", "2025^3"]
         );
+        let meeting = |weekdays: &[u8], start: &str, end: &str| {
+            Some(Meeting {
+                weekdays: weekdays.to_vec(),
+                start: start.into(),
+                end: end.into(),
+            })
+        };
+        // The course cards of 2026-11-24 state each meeting before the credits.
         assert_eq!(
             courses(&fixture("courses.html")),
             [
                 Course {
                     key: "A202631099990101".into(),
-                    name: "자료구조실습".into()
+                    name: "자료구조실습".into(),
+                    meeting: meeting(&[1, 3], "10:30", "11:45"),
                 },
                 Course {
                     key: "A202631088880202".into(),
-                    name: "확률과통계".into()
+                    name: "확률과통계".into(),
+                    meeting: meeting(&[4], "15:00", "17:45"),
+                }
+            ]
+        );
+        // The earlier list layout names the same courses and states no time.
+        assert_eq!(
+            courses(&fixture("courses_list.html")),
+            [
+                Course {
+                    key: "A202631099990101".into(),
+                    name: "자료구조실습".into(),
+                    meeting: None,
+                },
+                Course {
+                    key: "A202631088880202".into(),
+                    name: "확률과통계".into(),
+                    meeting: None,
                 }
             ]
         );
@@ -596,6 +753,86 @@ mod parsing {
         assert_eq!(items[0].label, "과제");
         assert_eq!(items[0].due, "11월 9일 (월) 23:59");
         assert_eq!(items[1].category, "test");
+    }
+
+    #[test]
+    fn a_meeting_is_read_only_in_the_form_the_cards_state() {
+        let read = |value: &str| meeting(value).map(|m| (m.weekdays, m.start, m.end));
+        let read_as = |days: &[u8], start: &str, end: &str| {
+            Some((days.to_vec(), start.to_owned(), end.to_owned()))
+        };
+        // The two forms the live check saw; spaces and other tildes are allowed.
+        assert_eq!(
+            read("월,수 10:30~11:45"),
+            read_as(&[1, 3], "10:30", "11:45")
+        );
+        assert_eq!(read("목 15:00~17:45"), read_as(&[4], "15:00", "17:45"));
+        assert_eq!(
+            read("화, 목  9:00 ～ 10:15"),
+            read_as(&[2, 4], "09:00", "10:15")
+        );
+        assert_eq!(
+            read("일,토 18:00∼21:00"),
+            read_as(&[6, 7], "18:00", "21:00")
+        );
+        // Anything else is no meeting: nothing is guessed.
+        for other in [
+            "",
+            "온라인",
+            "3학점",
+            "10:30~11:45",
+            "월",
+            "월 10:30",
+            "월수 10:30~11:45",
+            "월요일 10:30~11:45",
+            "월,월 10:30~11:45",
+            "월, 10:30~11:45",
+            "월1,2 수3",
+            "월 10:30-11:45",
+            "월 오전 10:30~오전 11:45",
+            "월 10:30 AM~11:45 AM",
+            "월 10:30~11:45, 수 13:00~14:15",
+            "월 10:30~11:45 (온라인)",
+            "월 11:45~10:30",
+            "월 10:30~10:30",
+            "월 24:00~24:30",
+            "월 10:60~11:00",
+            "월 100:00~101:00",
+            "월 1030~1145",
+        ] {
+            assert_eq!(read(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_meeting_comes_from_its_own_card_and_only_when_the_card_agrees() {
+        let entry = r#"<a onclick="eclassRoom('K1'); return false;" title="운영체제 강의실 들어가기">강의실</a>"#;
+        let line = |value: &str| format!(r#"<div class="info_txt"><span>{value}</span></div>"#);
+        let found = |lines: &str| {
+            courses(&format!(
+                "<ul><li>{}{lines}{entry}</li></ul>",
+                line("3학점")
+            ))
+            .remove(0)
+            .meeting
+            .map(|m| m.weekdays)
+        };
+        assert_eq!(found(&line("월 09:00~10:15")), Some(vec![1]));
+        // A card without a time, or with words instead of one.
+        assert_eq!(found(""), None);
+        assert_eq!(found(&line("온라인 강의")), None);
+        // Two lines that agree are one meeting; two that differ are not read.
+        let twice = line("월 09:00~10:15") + &line("월 09:00~10:15");
+        assert_eq!(found(&twice), Some(vec![1]));
+        let different = line("월 09:00~10:15") + &line("수 13:00~14:15");
+        assert_eq!(found(&different), None);
+        // Only `div.info_txt > span` lines state it.
+        assert_eq!(found("<p><span>월 09:00~10:15</span></p>"), None);
+        // A time outside the course's card, or an entry link outside any card.
+        let outside = format!("{}<ul><li>{entry}</li></ul>", line("월 09:00~10:15"));
+        assert_eq!(courses(&outside).remove(0).meeting, None);
+        let bare = format!("{}{entry}", line("월 09:00~10:15"));
+        assert_eq!(courses(&bare).remove(0).meeting, None);
     }
 
     #[test]

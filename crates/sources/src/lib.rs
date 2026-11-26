@@ -7,6 +7,8 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
+#[cfg(feature = "campus")]
+pub mod campus;
 pub mod catalog;
 pub mod dates;
 pub mod model;

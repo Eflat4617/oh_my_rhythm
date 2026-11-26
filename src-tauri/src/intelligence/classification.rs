@@ -12,7 +12,7 @@ use crate::{
         Worker,
     },
     storage::intelligence::{AiModel, AiPreferences},
-    AppState,
+    Core,
 };
 use rhythm_embed::{classify_with, input, prototype_inputs, SEARCH_INSTRUCTION};
 pub use rhythm_embed::{config_hash, CATEGORIES};
@@ -25,7 +25,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::Manager;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 const BATCH: u32 = 8;
@@ -240,7 +239,7 @@ impl Controller {
 
     /// Reads current preferences and processes at most one bounded batch. The
     /// SQLite guard is never held across embedding.
-    pub async fn advance(&self, app: &AppState, shutdown: &AtomicBool) {
+    pub async fn advance(&self, app: &Core, shutdown: &AtomicBool) {
         if self.paused.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
             return;
         }
@@ -487,7 +486,7 @@ impl Controller {
     /// comparison with stored notice vectors of the same model identity.
     /// `None` means search stays text-only: classification is off, no model
     /// is installed, or the engine is busy with an inventory operation.
-    pub async fn query_vector(&self, app: &AppState, query: &str) -> Option<(String, Vec<f32>)> {
+    pub async fn query_vector(&self, app: &Core, query: &str) -> Option<(String, Vec<f32>)> {
         let (preferences, model) = {
             let store = app.store.lock().ok()?;
             let preferences = store.ai_effective_preferences().ok()?;
@@ -557,27 +556,20 @@ impl Controller {
     }
 }
 
-pub async fn run(handle: tauri::AppHandle, shutdown: Arc<AtomicBool>) {
+/// Classifies new notice revisions while the core runs: every five seconds
+/// or when woken, until `shutdown`.
+pub async fn run(core: Arc<Core>, shutdown: Arc<AtomicBool>) {
     loop {
-        if let Some(state) = handle.try_state::<AppState>() {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                _ = state.classifier.wake.notified() => {}
-            }
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            state.classifier.advance(&state, &shutdown).await;
-        } else {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            _ = core.classifier.wake.notified() => {}
         }
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        core.classifier.advance(&core, &shutdown).await;
     }
-    if let Some(state) = handle.try_state::<AppState>() {
-        state.classifier.shutdown().await;
-    }
+    core.classifier.shutdown().await;
 }
 
 #[cfg(test)]

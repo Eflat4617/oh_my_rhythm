@@ -3,6 +3,7 @@
   import { timeOptions } from './archive-format';
   import { clock } from './clock.svelte';
   import type { StudiumSeatData, StudiumSeatLayout } from './types';
+  import { isAndroid } from './platform';
 
   let { data, identity, roomLabel, favorites, searchNumber, stale, onfocuslost }: {
     data: StudiumSeatData; identity: string; roomLabel: string; favorites: number[]; searchNumber: number | null; stale: boolean; onfocuslost: () => void;
@@ -106,7 +107,7 @@
       <div class="map-controls" role="group" aria-label="배치도 보기 조절"><button class="button secondary small" disabled={zoom <= 50} onclick={() => zoom = Math.max(50, zoom - 25)}>배치도 축소</button><output aria-label="배치도 확대 비율" aria-live="polite">{zoom}%</output><button class="button secondary small" disabled={zoom >= 200} onclick={() => zoom = Math.min(200, zoom + 25)}>배치도 확대</button><button class="button secondary small" onclick={resetView}>배치도 보기 초기화</button></div>
       {#key resetGeneration}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Native overflow scrolling needs keyboard focus.) -->
-      <div class="map-viewport" bind:this={viewport} tabindex="0" role="region" aria-label={`${roomLabel} 좌석 배치도 · 방향키로 이동`} aria-describedby={`${mapId}-summary ${mapId}-legend ${mapId}-help`}>
+      <div class="map-viewport" bind:this={viewport} tabindex="0" role="region" aria-label={isAndroid ? `${roomLabel} 좌석 배치도` : `${roomLabel} 좌석 배치도 · 방향키로 이동`} aria-describedby={`${mapId}-summary ${mapId}-legend ${mapId}-help`}>
         <svg width={(sourceWidth + padding * 2) * zoom / 100} height={(sourceHeight + padding * 2) * zoom / 100} viewBox={`${-padding} ${-padding} ${sourceWidth + padding * 2} ${sourceHeight + padding * 2}`} aria-hidden="true" focusable="false">
           {#each data.layout.points as point (point.number)}
             {@const empty = available.has(point.number)}
@@ -121,7 +122,7 @@
         </svg>
       </div>
       {/key}
-      <p class="map-help">배치도에 포커스를 두고 방향키나 스크롤로 이동합니다. 확대·이동·검색은 새로 조회하지 않습니다.</p>
+      <p class="map-help">{isAndroid ? '배치도를 손가락으로 밀어 이동합니다.' : '배치도에 포커스를 두고 방향키나 스크롤로 이동합니다.'} 확대·이동·검색은 새로 조회하지 않습니다.</p>
     </div>
   {/if}
 </div>
@@ -146,4 +147,10 @@
   .available { fill: var(--accent); }
   .occupied { fill: var(--secondary); }
   .search-match .number, .search-example { font-weight: 750; text-decoration: underline; text-decoration-thickness: 2px; }
+  /* The phone: a thumb moves the map (native scrolling), and its controls are a thumb's size. */
+  :global(:root[data-form=phone]) .seat-map h4 { font-size: 15px; }
+  :global(:root[data-form=phone]) .seat-map .button { min-height: 44px; font-size: 15px; }
+  :global(:root[data-form=phone]) .map-controls > .button { flex: 1 1 auto; }
+  :global(:root[data-form=phone]) :is(.map-summary, .map-help, .map-error, .map-warning, .map-legend, .map-controls) { font-size: 14px; }
+  :global(:root[data-form=phone]) .map-viewport { touch-action: pan-x pan-y; }
 </style>

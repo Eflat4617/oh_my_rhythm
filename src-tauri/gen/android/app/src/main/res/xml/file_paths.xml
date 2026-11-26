@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app's FileProvider may share: only the copies of attachments
+     BridgePlugin.viewFile hands to the app the person picks (PHASE6-PLAN §2.6).
+     Nothing else of the cache, the data folder or external storage. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <cache-path name="view" path="rhythm-files/view/" />
+</paths>

@@ -461,13 +461,15 @@ fn schema_thirty_three_retires_generation_and_remote_but_keeps_embedding_state()
     assert_eq!(hashes("notice_embeddings"), ["e".repeat(64)]);
     assert_eq!(hashes("notice_classifications"), ["e".repeat(64)]);
     assert_eq!(store.document(1, None).unwrap().body_text, "본문");
-    let todo: Option<i64> = store
-        .connection
-        .query_row("SELECT document_id FROM calendar_todos", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(todo, Some(1));
+    // The todo, a planner task since schema 44, still links to the notice.
+    let todos = store.calendar_todos("2026-03-01", "2026-03-01").unwrap();
+    assert_eq!(
+        todos
+            .iter()
+            .map(|todo| (todo.title.as_str(), todo.document_id))
+            .collect::<Vec<_>>(),
+        [("장학 신청", Some(1))]
+    );
     integrity(&store);
     drop(store);
     // Reopening runs no migration again.
@@ -1346,7 +1348,7 @@ fn schema_thirty_six_accepts_revised_categories_and_keeps_old_rows() {
     Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}DROP TABLE notice_classifications;
+            "{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}DROP TABLE notice_classifications;
              CREATE TABLE notice_classifications (
               document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
               revision_id INTEGER NOT NULL,

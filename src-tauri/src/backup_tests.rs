@@ -516,6 +516,7 @@ fn populated_profile_round_trips_every_table_resource_and_model_decision() {
             resources: 3,
             unavailable_resources: 1,
             models_needing_reinstall: 1,
+            device_sync: None,
         }
     );
     assert_eq!(recover_pending_restore(&target).unwrap(), None);
@@ -1210,7 +1211,7 @@ fn backup_rejects_a_resource_changed_after_its_digest_was_recorded() {
 }
 
 /// Writes the populated fixture as a native test profile; never point it at
-/// real app data. Run with RHYTHM_NATIVE_PROFILE_DIR=<fresh>/io.github.hiyabye.rhythm.
+/// real app data. Run with RHYTHM_NATIVE_PROFILE_DIR=<fresh>/io.github.eflat4617.ohmyrhythm.
 #[cfg(unix)]
 #[test]
 #[ignore = "writes an isolated native verification profile on request"]

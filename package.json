@@ -1,6 +1,6 @@
 {
   "name": "rhythm",
-  "version": "2.1.0",
+  "version": "3.0.0-alpha.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,11 +9,12 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test:ui": "playwright test",
     "screenshots": "RHYTHM_SCREENSHOTS=1 playwright test -c playwright.screenshots.config.ts",
-    "test:desktop": "node --test tests/desktop.test.mjs tests/desktop-windows.test.mjs tests/stage-llama.test.mjs tests/capabilities.test.mjs",
+    "test:desktop": "node --test tests/desktop.test.mjs tests/desktop-windows.test.mjs tests/stage-llama.test.mjs tests/capabilities.test.mjs tests/android.test.mjs tests/android-app-check.test.mjs",
     "test:release": "node --test tests/update-signature.test.mjs tests/macos-release.test.mjs tests/release-workflow.test.mjs tests/ci-changes.test.mjs",
     "tauri": "tauri",
     "desktop": "node scripts/desktop.mjs dev",
-    "desktop:build": "node scripts/desktop.mjs build"
+    "desktop:build": "node scripts/desktop.mjs build",
+    "android": "node scripts/android.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.10.1",

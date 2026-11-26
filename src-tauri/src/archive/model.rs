@@ -61,6 +61,10 @@ pub struct SkippedArticle {
 pub struct DocumentItem {
     pub id: i64,
     pub source_id: String,
+    /// The board's own id of the notice; with `source_id` it is the link a
+    /// task made from the notice keeps (`origin`), which survives restores.
+    #[serde(default)]
+    pub external_id: String,
     pub source_name: String,
     pub title: String,
     pub author: Option<String>,

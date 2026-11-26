@@ -1,0 +1,30 @@
+{
+  "statusCode": 200,
+  "responseMessage": "GET LIST SUCCESS",
+  "data": {
+    "pkId": 1,
+    "origin": "· 쌀 : 국내산<br>\n· 돼지<br>\n-앞다리 : 국내산<br>\n· 닭고기 : 국내산<br>\n· 김치<br>\n-배추 : 국내산<br>\n-고춧가루 : 국내산<br>\n<br>\n*식단은 사정에 따라 바뀔 수 있습니다 <br>\n<br>\n*(O)는 고기·해산물·유제품·달걀이 없는 음식입니다. <br>",
+    "menuList": [
+      {
+        "menuDate": "2031.03.10",
+        "menuInfo": null
+      },
+      {
+        "menuDate": "2031.03.11",
+        "menuInfo": null
+      },
+      {
+        "menuDate": "2031.03.12",
+        "menuInfo": null
+      },
+      {
+        "menuDate": "2031.03.13",
+        "menuInfo": null
+      },
+      {
+        "menuDate": "2031.03.14",
+        "menuInfo": null
+      }
+    ]
+  }
+}

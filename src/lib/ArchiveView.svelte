@@ -1,30 +1,75 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import type { AiSnapshot, ArchivePage, ArchiveQuery, ArchiveSummary, AiClassification, CalendarNoticeDates, CalendarTodo, CybercampusTask, NoticeDate, TodoPrefill, DocumentItem, DuplicateNotices, SimilarNotice, PersonalizedRecommendation, PersonalizationRecommendations, SourceGroup, SourceInfo, SyncStatus, FeedStatus } from './types';
+  import type { AiSnapshot, ArchivePage, ArchiveQuery, ArchiveSummary, AiClassification, CalendarNoticeDates, CalendarTodo, CampusCafeteria, CampusDormMenu, CampusEvent, CybercampusTask, NoticeDate, TodoPrefill, DocumentItem, DuplicateNotices, SimilarNotice, PersonalizedRecommendation, PersonalizationRecommendations, SourceGroup, SourceInfo, SyncStatus, FeedStatus, PlannerWorkSession } from './types';
   import { archiveDate, archiveDay, archiveError, deadlineLabel, groupScope, kstInstant, localDayKey, noticeDateMark, noticeDateMeta, noticeDateOn, scopeGroup, wallTime } from './archive-format';
   import { clock } from './clock.svelte';
   import { confirmAction } from './confirm';
+  import { opportunityPlan, type PlanRequest } from './planner';
+  import { privacyText } from './device-sync';
+  import { cafeteria, cafeteriaMeta, cafeteriaOf, campusEvents, covers, dishLine, dormMenus, spanLabel, weeklyMenus } from './campus';
   import CalendarView from './CalendarView.svelte';
+  import type { ExamPrepRequest } from './ExamPrepFlow.svelte';
   import DocumentReader from './DocumentReader.svelte';
   import Highlighted from './Highlighted.svelte';
   import Icon from './Icon.svelte';
+  import TodayPlan from './TodayPlan.svelte';
+  import PickCard from './PickCard.svelte';
+  import { feedbackSaid, type Side } from './pick-card';
+  import SheetClose from './SheetClose.svelte';
+  import { isAndroid } from './platform';
   import { fade, flip, slide } from './motion';
 
-  let { page, desktop, enabled, sourceRequest, activation, onactivationhandled, onsettings, onsetup, onextensions, onsourcechange, oncontext, onweekpane, ontasks, calendarRequest, oncalendar }: {
+  let { page, desktop, enabled, sourceRequest, activation, onactivationhandled, openRequest = null, onopenhandled, onsettings, onsetup, onextensions, onsourcechange, oncontext, onweekpane, ontasks, calendarRequest, oncalendar, onplan, onexamprep, plannerRevision = 0, synced = 0, onfocus, focusSession = null, onopenfocus, blockPoint = null, onblockpointed, replanPoint = null, onreplanpointed, syncReplan = [], onsyncreplan, syncTerms = false, onsyncterms }: {
     page: string; desktop: boolean; enabled: Set<string>; sourceRequest: { id: string; token: number };
     activation: { document_id: number; revision_id: number; event_id: number } | null;
-    onactivationhandled: () => void; onsettings: (pane?: 'boards' | 'personalization') => void; onsetup: () => void; onextensions: () => void; onsourcechange: (id: string) => void;
+    onactivationhandled: () => void;
+    // An archived notice to open (App's noticeRequest: a Cybercampus notification of it); handled once.
+    openRequest?: number | null; onopenhandled?: () => void;
+    onsettings: (pane?: 'boards' | 'personalization' | 'assistant' | 'semester' | 'campus') => void; onsetup: () => void; onextensions: () => void; onsourcechange: (id: string) => void;
     oncontext: (context: { summary: ArchiveSummary | null; sources: SourceInfo[] | null; groups: SourceGroup[] | null; status: SyncStatus | null }) => void;
     onweekpane: (visible: boolean) => void;
     ontasks: () => void;
-    calendarRequest: { day: string; token: number; prefill: TodoPrefill | null };
+    // `view` 'term' opens the calendar's 학기 view on the week of `day` (a clicked 과부하 주 alert); the month otherwise.
+    calendarRequest: { day: string; token: number; prefill: TodoPrefill | null; view?: 'month' | 'term' };
     oncalendar: (day: string, prefill?: TodoPrefill) => void;
+    // Set while the planner is on: the reader's 계획 세우기 and a 기회 row's.
+    onplan?: (request: PlanRequest) => void;
+    // Set while the planner is on: 시험 준비 from a week of the calendar's 학기 view.
+    onexamprep?: (request: ExamPrepRequest) => void;
+    // App's count of planner writes: 오늘의 블록 reads the day again when it moves.
+    plannerRevision?: number;
+    // App's count of device sync rounds that wrote here (device-sync://changed): the lists and counts read again.
+    synced?: number;
+    // A focus session 오늘의 블록 started.
+    onfocus?: (session: PlannerWorkSession) => void;
+    // App's focus row session, which 오늘의 블록 marks on its block, and what opens 집중 on it.
+    focusSession?: PlannerWorkSession | null;
+    onopenfocus?: () => void;
+    // A clicked block reminder for 오늘의 블록 to point at, and what clears it once it did.
+    blockPoint?: { id: string; token: number } | null;
+    onblockpointed?: () => void;
+    // A clicked 다시 맞추기 alert for 오늘의 블록 to open, and what clears it once it did.
+    replanPoint?: { id: string; token: number } | null;
+    onreplanpointed?: () => void;
+    // Device sync's merge (task Z4): the plans whose blocks ahead gave way to another device's, for
+    // 오늘의 블록 to offer 다시 맞추기, and what clears one (null: all); whether terms overlap since.
+    syncReplan?: string[];
+    onsyncreplan?: (id: string | null) => void;
+    syncTerms?: boolean;
+    onsyncterms?: () => void;
   } = $props();
   // Today's widgets and the AI annotations follow their extensions.
   let showRecommendations = $derived(enabled.has('recommendations'));
   let showWeek = $derived(enabled.has('week'));
+  // 오늘의 블록 heads the week pane while the planner is on, and holds it alone without the week (PHASE2-PLAN §2.5).
+  let showPlan = $derived(enabled.has('planner'));
+  // On the phone 오늘의 블록 leaves the week pane and heads Today's one column, above 나를 위한 소식:
+  // the blocks are what is tied to the hour (PHASE6-PLAN §2.1). The desktop keeps the pane (DECISIONS U15).
+  const phone = isAndroid;
   let calendarOn = $derived(enabled.has('calendar'));
+  // 생활 정보: the academic calendar's rows on the week's days, and this week's dormitory menu and today's 학생식당 menu on today's.
+  let showCampus = $derived(enabled.has('campus'));
   let ai = $derived(enabled.has('ai'));
   let sourcesOn = $derived(enabled.has('sogang_notices') || enabled.has('cybercampus'));
   let result = $state<ArchivePage>({ items: [], total: 0, categories: [] });
@@ -41,10 +86,16 @@
   // Dates found in notice text from today through two months ahead, for the week and what follows it.
   let weekDates = $state<NoticeDate[]>([]);
   let weekAllDeadlines = $state(false);
+  let weekCampus = $state<CampusEvent[]>([]);
+  let weekMenus = $state<CampusDormMenu[]>([]);
+  let weekCafeteria = $state<CampusCafeteria | null>(null);
   let calendarDay = $state(localDayKey(new Date()));
   let calendarPrefill = $state<TodoPrefill | null>(null);
   // The row the calendar focuses after returning from the reader.
   let calendarFocus = $state('');
+  // The calendar's 달 or 학기 view, kept while the app runs, and a week for 학기 to show once.
+  let calendarView = $state<'month' | 'term'>('month');
+  let calendarWeek = $state('');
   let hasPreferences = $state(false);
   let recommendationError = $state('');
   let status = $state<SyncStatus | null>(null);
@@ -79,7 +130,36 @@
   let active = true;
   let requestId = 0;
   let pendingRecommendationFeedback = $state<Record<number, boolean>>({});
+  // What a swiped card's feedback did, for screen readers: a swipe moves no focus onto the buttons.
+  let recommendationStatus = $state('');
   const pageSize = 30;
+  // The phone's 거르기 sheet (PHASE6-PLAN §2.1): the filters the desktop's toolbar shows, in a
+  // full-screen sheet over the list, which follows each change at once; its button names how many
+  // narrow the list and the summary which.
+  let filtersOpen = $state(false);
+  let filterButton = $state<HTMLButtonElement>();
+  let filterSheet = $state<HTMLDialogElement>();
+  let filterSummary = $derived.by(() => {
+    const parts: string[] = [];
+    const group = scopeGroup(source);
+    if (source) parts.push(group ? `${groups.find((entry) => entry.id === group)?.name ?? '게시판 묶음'} 전체` : sources.find((item) => item.id === source)?.name ?? source);
+    if (category) parts.push(category);
+    if (ai && aiCategory) parts.push(`AI 분류 ${aiCategory}`);
+    if (page === 'inbox' && unread) parts.push('읽지 않은 공지만');
+    if (page === 'opportunities' && includeClosed) parts.push('마감 지난 공지도');
+    if (page !== 'opportunities' && sort !== (page === 'search' ? 'relevance' : 'newest')) parts.push(sort === 'oldest' ? '오래된순' : sort === 'newest' ? '최신순' : '관련도순');
+    return parts;
+  });
+  function showSheet(node: HTMLDialogElement) {
+    node.showModal();
+  }
+  // Out of the modal state before the focus goes back: the page behind is inert until then.
+  function closeFilters() {
+    if (!filtersOpen) return;
+    filtersOpen = false;
+    filterSheet?.close();
+    filterButton?.focus();
+  }
   let recommendationRequest = 0;
   let contextRequest = 0;
   let labelRequest = 0;
@@ -103,6 +183,7 @@
     includeClosed = false;
     selecting = false;
     chosen = new Set();
+    filtersOpen = false;
     sort = currentPage === 'search' ? 'relevance' : 'newest';
     offset = 0;
     calendarDay = localDayKey(new Date());
@@ -113,9 +194,17 @@
     if (calendarRequest.token && calendarRequest.day) {
       calendarDay = calendarRequest.day;
       calendarPrefill = calendarRequest.prefill;
+      calendarView = calendarRequest.view ?? 'month';
+      calendarWeek = calendarRequest.view === 'term' ? calendarRequest.day : '';
     }
   });
 
+  $effect(() => {
+    const id = openRequest;
+    if (!id || !desktop) return;
+    void openDocument(id, `notice-${id}`);
+    onopenhandled?.();
+  });
   $effect(() => {
     const target = activation;
     if (!target || !desktop) return;
@@ -139,13 +228,22 @@
 
   // The week agenda is a trailing window pane, so the shell reserves its width while it is shown.
   $effect(() => {
-    onweekpane(page === 'today' && readerId === null && showWeek);
+    onweekpane(page === 'today' && readerId === null && (showWeek || showPlan));
     return () => onweekpane(false);
   });
 
   $effect(() => {
     // App detects Tauri after mount; initial child mounting may see false.
     if (desktop) void refreshContext();
+  });
+
+  // Another device's records arrived (notice state, settings, Cybercampus tasks): read as after a finished sync.
+  let syncedSeen = untrack(() => synced);
+  $effect(() => {
+    const count = synced;
+    if (count === syncedSeen) return;
+    syncedSeen = count;
+    untrack(() => { revision++; void refreshContext(); });
   });
 
   let lastClassificationProcessed = 0;
@@ -167,6 +265,7 @@
       if (currentPage === 'today' && showRecommendations) void loadRecommendations();
       if (currentPage === 'today' && showWeek && calendarOn) void loadWeekTodos();
       if (currentPage === 'today' && showWeek) void loadWeekDates();
+      if (currentPage === 'today' && showWeek && showCampus) void loadWeekCampus();
       if (enabled.has('cybercampus')) void loadTasks();
     }
   });
@@ -264,14 +363,29 @@
     }
   }
 
-  async function setRecommendationFeedback(recommendation: PersonalizedRecommendation, feedbackValue: string | null) {
+  async function loadWeekCampus() {
+    const now = new Date();
+    const from = localDayKey(now);
+    const to = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6));
+    try {
+      const [events, menus, menu] = await Promise.all([campusEvents(from, to), dormMenus(from, from), cafeteria(from, from)]);
+      if (active) { weekCampus = events; weekMenus = weeklyMenus(menus); weekCafeteria = menu; }
+    } catch {
+      // 생활 정보 is a supplement to the week; 설정 › 생활 정보 reports its own failures.
+      if (active) { weekCampus = []; weekMenus = []; weekCafeteria = null; }
+    }
+  }
+
+  async function setRecommendationFeedback(recommendation: PersonalizedRecommendation, feedbackValue: Side | null, swiped = false) {
     const id = recommendation.item.id;
     if (pendingRecommendationFeedback[id]) return;
     pendingRecommendationFeedback = { ...pendingRecommendationFeedback, [id]: true };
     recommendationError = '';
+    recommendationStatus = '';
     try {
       const feedback = await invoke<string | null>('personalization_set_feedback', { documentId: id, feedback: feedbackValue });
       recommendations = recommendations.map((item) => item.item.id === id ? { ...item, feedback } : item);
+      if (swiped) recommendationStatus = feedbackSaid(recommendation.item.title, feedback);
       await loadRecommendations();
     } catch (reason) {
       recommendationError = archiveError(reason);
@@ -469,6 +583,8 @@
 
   const weekdayLabels = ['일', '월', '화', '수', '목', '금', '토'];
   const weekDayLimit = 5;
+  // A plan can put many tasks on one day; past this many the rest wait in the calendar, so notices stay in view.
+  const weekTodoLimit = 3;
   function familyOf(sourceId: string): string {
     return sources.find((item) => item.id === sourceId)?.family ?? 'other';
   }
@@ -516,7 +632,12 @@
         tasks: openTasks.filter((task) => task.due_at!.slice(0, 10) === key),
         // Done todos need no planning, like submitted deadlines.
         todos: calendarOn ? weekTodos.filter((todo) => todo.day === key && !todo.done) : [],
-        dates: weekDates.filter((entry) => noticeDateOn(entry, key)) };
+        dates: weekDates.filter((entry) => noticeDateOn(entry, key)),
+        // All-day rows of the academic calendar on every day they cover, and the menu week on today's row alone.
+        campus: showCampus ? weekCampus.filter((row) => covers(row, key)) : [],
+        menus: showCampus && index === 0 ? weekMenus : [],
+        // What the 학생식당's menu read says about today: dishes, none, or not read (and why).
+        cafeteria: showCampus && index === 0 && weekCafeteria?.on ? cafeteriaOf(weekCafeteria, key) : null };
     });
   });
   // The window's first day is today, so the highlight and the range cannot disagree after midnight.
@@ -524,6 +645,10 @@
   let laterDates = $derived(weekDates.filter((entry) => entry.day > week[6].key).slice(0, 5));
   // The Today query holds the newest page only; say so when today's notices may extend past it.
   let weekTruncated = $derived(result.items.length === pageSize && (archiveDay(result.items[pageSize - 1].published_at) ?? '') >= week[0].key);
+  let campusShown = $derived(week.some((day) => day.campus.length));
+  function campusMeta(row: CampusEvent): string {
+    return row.end_day === row.start_day ? '학사 일정' : `학사 일정 · ${spanLabel(row.start_day, row.end_day, todayKey)}`;
+  }
   function shortDay(day: string): string {
     return `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일`;
   }
@@ -540,12 +665,47 @@
   }
 </script>
 
+<!-- The list's filters, which the desktop shows in its toolbar and the phone folds into 거르기. -->
+{#snippet filterFields()}
+      <div class="archive-filters">
+        <label>정보원<select value={source} onchange={(event) => chooseScope(event.currentTarget.value)} disabled={!desktop}><option value="">모든 정보원</option>{#each scopeOptions as { group, boards } (group.id)}<optgroup label={group.name}><option value={groupScope(group.id)}>{group.name} 전체</option>{#each boards as item (item.id)}<option value={item.id}>{item.name}</option>{/each}</optgroup>{/each}{#each ungroupedSources as item (item.id)}<option value={item.id}>{item.organization} · {item.name}</option>{/each}</select></label>
+        <label>게시판 분류<select bind:value={category} onchange={() => offset = 0} disabled={!desktop}><option value="">모든 분류</option>{#each result.categories as value}<option value={value}>{value}</option>{/each}</select></label>
+        {#if page !== 'opportunities'}<label>정렬<select bind:value={sort} onchange={() => offset = 0} disabled={!desktop}>{#if page === 'search'}<option value="relevance">관련도순</option>{/if}<option value="newest">게시일 최신순</option><option value="oldest">게시일 오래된순</option></select></label>{/if}
+      </div>
+{/snippet}
+{#snippet boardChipRow()}
+      {#if page === 'inbox' && chipGroup && chipBoards.length > 1}
+        <div class="board-chips" role="group" aria-label={`${chipGroup.name} 게시판`}>
+          <button class="chip" aria-pressed={source === groupScope(chipGroup.id)} disabled={!desktop} onclick={() => chooseScope(groupScope(chipGroup.id))}>전체</button>
+          {#each chipBoards as item (item.id)}<button class="chip" aria-pressed={source === item.id} disabled={!desktop} onclick={() => chooseScope(item.id)}>{item.name}</button>{/each}
+        </div>
+      {/if}
+{/snippet}
+{#snippet aiChipRow()}
+      {#if aiCounts && (aiChips.length || aiCategory)}
+        <div class="ai-category-chips" role="group" aria-label="AI 분류">
+          <span class="ai-category-label" aria-hidden="true">AI 분류</span>
+          <button class="chip" aria-pressed={!aiCategory} disabled={!desktop} onclick={() => chooseAiCategory('')}>전체</button>
+          {#each aiChips as row (row.category)}<button class="chip" aria-pressed={aiCategory === row.category} disabled={!desktop} onclick={() => chooseAiCategory(row.category)}>{row.category} <span class="chip-count">{row.count.toLocaleString('ko-KR')}</span></button>{/each}
+        </div>
+      {/if}
+{/snippet}
+{#snippet filterChecks()}
+      {#if page === 'inbox'}<label class="archive-checkbox"><input type="checkbox" bind:checked={unread} onchange={() => offset = 0} disabled={!desktop} /> 읽지 않은 공지만</label>{/if}
+      {#if page === 'opportunities'}<label class="archive-checkbox"><input type="checkbox" bind:checked={includeClosed} onchange={() => offset = 0} disabled={!desktop} /> 마감 지난 공지도 보기</label>{/if}
+{/snippet}
+
+{#snippet todayPlan()}
+  <TodayPlan {desktop} revision={plannerRevision} seats={enabled.has('studium')} {onplan} {onfocus} {focusSession} {onopenfocus} point={blockPoint} onpointed={onblockpointed} {replanPoint} {onreplanpointed}
+    {syncReplan} {onsyncreplan} {syncTerms} onsemester={() => onsettings('semester')} {onsyncterms} />
+{/snippet}
+
 {#if readerId !== null}
   {#key `${readerId}:${readerRevisionId ?? ''}`}<DocumentReader id={readerId} initialRevisionId={readerRevisionId} enabledSources={sources.filter((item) => item.extension && enabled.has(item.extension)).map((item) => item.id)} {ai} onclose={closeReader} onchange={changed} onopen={(id) => void openDocument(id, `notice-${id}`)}
-    oncalendar={calendarOn && desktop ? (prefill) => oncalendar(prefill.todo.day, prefill) : undefined} />{/key}
+    oncalendar={calendarOn && desktop ? (prefill) => oncalendar(prefill.todo.day, prefill) : undefined} {onplan} />{/key}
 {:else}
   <section class="archive-view" aria-busy={loading} in:fade>
-    {#if page === 'today' && !showRecommendations && !showWeek}
+    {#if page === 'today' && !showRecommendations && !showWeek && !showPlan}
       <section class="empty-state today-blank" aria-labelledby="today-blank-heading">
         <span class="empty-icon"><Icon name="extensions" size={30} /></span>
         <h2 id="today-blank-heading" bind:this={listHeading} tabindex="-1">오늘을 채울 확장 기능을 켜 보세요</h2>
@@ -554,11 +714,12 @@
       </section>
     {:else if page === 'today'}
       <div class="today-layout">
+        {#if showPlan && phone}{@render todayPlan()}{/if}
         <div class="today-main">
           {#if desktop && summary?.documents === 0}
             <section class="first-run" aria-labelledby="first-run-heading">
               <h2 id="first-run-heading">Rhythm 시작하기</h2>
-              <p>Rhythm은 공지를 이 기기에 보관해 인터넷 없이도 읽고 검색할 수 있게 합니다. 계정이나 클라우드 없이 모든 자료와 설정은 이 기기에만 저장됩니다.</p>
+              <p>Rhythm은 공지를 이 기기에 보관해 인터넷 없이도 읽고 검색할 수 있게 합니다. 계정이 필요 없습니다. {privacyText.off} {privacyText.sent} {privacyText.kept}</p>
               <ol>
                 <li>설정 → 확장 기능에서 서강대학교 공지나 사이버캠퍼스를 켭니다.</li>
                 <li>서강대학교 공지를 켜면 서버가 모은 공지 피드를 Rhythm을 연 동안 30분마다 받습니다. 사이버캠퍼스는 게시판 설정에서 새로고침을 누르거나 자동 동기화를 켠 경우에만 가져옵니다.</li>
@@ -570,25 +731,20 @@
           {/if}
           {#if error}<div class="archive-error" role="alert">{error}<button class="text-button" onclick={() => { revision++; void refreshContext(); }}>다시 시도</button></div>{/if}
           {#if showRecommendations && recommendationError}<p role="alert" class="archive-error">{recommendationError}</p>{/if}
+          {#if showRecommendations}<p class="sr-only" role="status">{recommendationStatus}</p>{/if}
           {#if showRecommendations && recommendations.length}
             <section class="today-picks" aria-label="오늘의 추천">
               <div class="pane-heading">
                 <h2 bind:this={listHeading} tabindex="-1">나를 위한 소식</h2>
                 <span class="pane-note">{hasPreferences ? '관심 설정과 저장·피드백을 반영한 추천' : '최근 공지 · 개인화 시작 전'}</span>
                 {#if !hasPreferences}<button class="text-button" onclick={() => onsettings('personalization')}>관심 분야 설정</button>{/if}
+                <span class="pane-note pick-hint">카드를 오른쪽으로 {phone ? '넘기면' : '끌면'} 관심 있음, 왼쪽은 관심 없음</span>
               </div>
               <ul class="pick-list">
                 {#each recommendations as recommendation (recommendation.item.id)}
                   {@const item = recommendation.item}
                   <li class:notice-unread={!item.is_read} animate:flip>
-                    <button class="pick-open" id={`notice-${item.id}`} title={item.title} onclick={() => void open(item)}>
-                      <span class="pick-title"><span class="notice-read-dot" aria-hidden="true"></span><strong>{item.title}</strong><span class="sr-only">{item.is_read ? '읽음' : '읽지 않음'}</span></span>
-                      <span class="pick-meta">{#if recommendation.feedback}<span class="pick-feedback">{recommendation.feedback === 'interested' ? '관심' : '관심 없음'}</span>{/if}<span class={`board-swatch family-${familyOf(item.source_id)}`} aria-hidden="true"></span><span class="pick-source">{item.source_name}</span><time datetime={item.published_at}>{pickDate(item.published_at)}</time></span>
-                    </button>
-                    <div class="recommendation-actions" role="group" aria-label={`${item.title} 추천 피드백`}>
-                      <button class="chip" aria-pressed={recommendation.feedback === 'interested'} disabled={pendingRecommendationFeedback[item.id]} onclick={() => void setRecommendationFeedback(recommendation, recommendation.feedback === 'interested' ? null : 'interested')}>관심 있어요</button>
-                      <button class="chip" aria-pressed={recommendation.feedback === 'not_interested'} disabled={pendingRecommendationFeedback[item.id]} onclick={() => void setRecommendationFeedback(recommendation, recommendation.feedback === 'not_interested' ? null : 'not_interested')}>관심 없어요</button>
-                    </div>
+                    <PickCard {recommendation} pending={Boolean(pendingRecommendationFeedback[item.id])} family={familyOf(item.source_id)} date={pickDate(item.published_at)} onopen={() => void open(item)} onfeedback={(value, swiped) => void setRecommendationFeedback(recommendation, value, swiped)} />
                   </li>
                 {/each}
               </ul>
@@ -602,8 +758,10 @@
           {/if}
         </div>
 
-        {#if showWeek}
-        <aside class="week-pane" aria-labelledby="week-heading">
+        {#if showWeek || (showPlan && !phone)}
+        <aside class="week-pane" aria-labelledby={showWeek ? 'week-heading' : 'today-plan-heading'}>
+          {#if showPlan && !phone}{@render todayPlan()}{/if}
+          {#if showWeek}
           <div class="pane-heading"><h2 id="week-heading">앞으로 7일</h2><span class="pane-note">{shortDay(week[0].key)} – {week[6].month === week[0].month ? `${week[6].date}일` : shortDay(week[6].key)}</span></div>
           {#if loading && !result.items.length}<p class="loading" role="status">오늘 공지를 불러오는 중입니다…</p>{/if}
           <ol class="week-days">
@@ -611,6 +769,41 @@
               <li class="week-day" class:is-today={day.key === todayKey}>
                 <div class="day-label"><span class="day-name">{day.key === todayKey ? '오늘' : day.label}</span><span class="day-number">{day.date}</span>{#if day.key === todayKey}<span class="sr-only">{day.label}요일</span>{/if}</div>
                 <ul class="day-events">
+                  {#each day.campus as row (row.id)}
+                    <li>{#if calendarOn}<button class="event event-campus" id={`week-campus-${row.id}-${day.key}`} onclick={() => oncalendar(day.key)}>
+                      <span class="event-bar" aria-hidden="true"></span>
+                      <span class="event-title"><span class="ai-mark campus-mark">학사</span> {row.title}</span>
+                      <span class="event-meta">{campusMeta(row)} · 캘린더에서 보기</span>
+                    </button>{:else}<div class="event event-campus">
+                      <span class="event-bar" aria-hidden="true"></span>
+                      <span class="event-title"><span class="ai-mark campus-mark">학사</span> {row.title}</span>
+                      <span class="event-meta">{campusMeta(row)}</span>
+                    </div>{/if}</li>
+                  {/each}
+                  {#each day.menus as menu (menu.document_id)}
+                    {@const target = `week-menu-${menu.document_id}`}
+                    <li><button class="event event-menu" id={target} onclick={() => void openDocument(menu.document_id, target)}>
+                      <span class="event-bar" aria-hidden="true"></span>
+                      <span class="event-title"><span class="ai-mark menu-mark">기숙사 식단</span> {spanLabel(menu.start_day, menu.end_day, todayKey)}</span>
+                      <span class="event-meta">글을 열어 식단표 보기</span>
+                    </button></li>
+                  {/each}
+                  {#if day.cafeteria}
+                    {@const menuDay = day.cafeteria}
+                    {@const last = weekCafeteria?.last ?? null}
+                    <li>{#if menuDay.state === 'unread'}<button class="event event-cafeteria" id="week-cafeteria" onclick={() => onsettings('campus')}>
+                      <span class="event-bar" aria-hidden="true"></span>
+                      <span class="event-title"><span class="ai-mark campus-mark">학생식당</span> {last?.result === 'failed' ? '식단을 받지 못했습니다' : '아직 받은 식단이 없습니다'}</span>
+                      <span class="event-meta">{last?.result === 'failed' ? `${last.error ?? ''} · ` : ''}설정 › 생활 정보에서 식단 받기</span>
+                    </button>{:else}<div class="event event-cafeteria" id="week-cafeteria">
+                      <span class="event-bar" aria-hidden="true"></span>
+                      <span class="event-title"><span class="ai-mark campus-mark">학생식당</span> {menuDay.state === 'menu' ? '오늘 식단' : '오늘은 식단이 없습니다'}</span>
+                      {#if menuDay.state === 'menu'}
+                        <ul class="cafeteria-dishes">{#each menuDay.items as item, index (index)}<li>{#if item.corner}<span class="cafeteria-corner">{item.corner}</span>{' '}{/if}{dishLine(item.menu)}</li>{/each}</ul>
+                      {/if}
+                      <span class="event-meta">{cafeteriaMeta(menuDay.week, last, clock.format)}</span>
+                    </div>{/if}</li>
+                  {/if}
                   {#each day.tasks as task (`${task.course_key}-${task.category}-${task.item_id}`)}
                     <li><button class="event event-task" id={`week-task-${task.course_key}-${task.category}-${task.item_id}`} onclick={() => ontasks()}>
                       <span class="event-bar" aria-hidden="true"></span>
@@ -618,13 +811,14 @@
                       <span class="event-meta">{task.course_name}{#if kstInstant(task.due_at!) < Date.now()}{' · '}지각 제출 가능{/if}</span>
                     </button></li>
                   {/each}
-                  {#each day.todos as todo (todo.id)}
+                  {#each day.todos.slice(0, weekTodoLimit) as todo (todo.id)}
                     <li><button class="event event-todo" id={`week-todo-${todo.id}`} onclick={() => oncalendar(day.key)}>
                       <span class="event-bar" aria-hidden="true"></span>
                       <span class="event-title"><span class="ai-mark todo-mark">할 일{todo.time ? ` ${wallTime(todo.time, clock.format)}` : ''}</span> {todo.title}</span>
                       <span class="event-meta">캘린더에서 보기</span>
                     </button></li>
                   {/each}
+                  {#if day.todos.length > weekTodoLimit}<li class="day-more"><button class="text-button day-more-link" onclick={() => oncalendar(day.key)}>할 일 외 {day.todos.length - weekTodoLimit}건 · 캘린더에서 모두 보기</button></li>{/if}
                   {#each day.notices.slice(0, weekDayLimit) as item (item.id)}
                     <li><button class="event" class:notice-unread={!item.is_read} id={`week-${item.id}`} onclick={() => void open(item, `week-${item.id}`)}>
                       <span class={`event-bar family-${familyOf(item.source_id)}`} aria-hidden="true"></span>
@@ -641,7 +835,7 @@
                       <span class="event-meta">{noticeDateMeta(entry, clock.format)}</span>
                     </button></li>
                   {/each}
-                  {#if !day.tasks.length && !day.todos.length && !day.notices.length && !day.dates.length}<li class="day-empty">일정 없음</li>{/if}
+                  {#if !day.tasks.length && !day.todos.length && !day.notices.length && !day.dates.length && !day.campus.length && !day.menus.length && !day.cafeteria}<li class="day-empty">일정 없음</li>{/if}
                 </ul>
               </li>
             {/each}
@@ -660,39 +854,41 @@
               {/each}
             </ul>
           {/if}
-          <p class="pane-footnote">오늘 게시된 공지{#if showTasks}, 사이버캠퍼스에서 마지막으로 가져온 과제 마감{/if}{#if calendarOn}, 캘린더에 직접 만든 할 일{/if}{showTasks || calendarOn ? '과' : '와'} {weekAllDeadlines ? '저장한 공지의 날짜, 모든 공지의 마감' : '저장한 공지의 본문에서 찾은 날짜'}입니다. 찾은 날짜는 틀릴 수 있으니 원문에서 확인하세요.</p>
+          <p class="pane-footnote">오늘 게시된 공지{#if showTasks}, 사이버캠퍼스에서 마지막으로 가져온 과제 마감{/if}{#if calendarOn}, 캘린더에 직접 만든 할 일{/if}{showTasks || calendarOn ? '과' : '와'} {weekAllDeadlines ? '저장한 공지의 날짜, 모든 공지의 마감' : '저장한 공지의 본문에서 찾은 날짜'}입니다. 찾은 날짜는 틀릴 수 있으니 원문에서 확인하세요.{#if campusShown}{' '}학사 일정은 설정 › 생활 정보에서 마지막으로 받은 학교 홈페이지의 일정입니다.{/if}</p>
+          {/if}
         </aside>
         {/if}
       </div>
     {:else if page === 'calendar'}
-      <CalendarView {desktop} bind:selected={calendarDay} bind:prefill={calendarPrefill} bind:focus={calendarFocus} tasks={openTasks} {ontasks} onopen={(id, target) => void openDocument(id, target)} />
+      <CalendarView {desktop} planner={showPlan} semester={showPlan && enabled.has('semester')} campus={showCampus} capture={showPlan && enabled.has('assistant')} onassistant={() => onsettings('assistant')} bind:selected={calendarDay} bind:prefill={calendarPrefill} bind:focus={calendarFocus} bind:view={calendarView} bind:week={calendarWeek} revision={plannerRevision} {onexamprep} onsemester={() => onsettings('semester')} tasks={openTasks} {ontasks} onopen={(id, target) => void openDocument(id, target)} />
     {:else}
     {#if page === 'search'}
       <form class="search-form archive-search" onsubmit={search} role="search"><Icon name="search" size={21} /><label class="sr-only" for="local-query">보관된 공지 검색</label><input id="local-query" type="search" bind:value={draft} maxlength="512" placeholder="제목과 본문에서 검색" autocomplete="off" disabled={!desktop} /><button class="text-button" type="submit" disabled={!desktop || loading}>검색</button></form>
       <p class="footnote">한국어 일부 단어, 영문, 숫자를 검색할 수 있습니다. 띄어 쓴 검색어는 모두 포함된 공지를 찾습니다. 검색어는 외부로 보내지 않습니다.{#if result.semantic && sort === 'relevance'} 관련도순에서는 이 기기의 분류 모델로 뜻이 비슷한 공지도 함께 찾습니다.{/if}</p>
     {/if}
-    <div class="archive-toolbar">
-      <div class="archive-filters">
-        <label>정보원<select value={source} onchange={(event) => chooseScope(event.currentTarget.value)} disabled={!desktop}><option value="">모든 정보원</option>{#each scopeOptions as { group, boards } (group.id)}<optgroup label={group.name}><option value={groupScope(group.id)}>{group.name} 전체</option>{#each boards as item (item.id)}<option value={item.id}>{item.name}</option>{/each}</optgroup>{/each}{#each ungroupedSources as item (item.id)}<option value={item.id}>{item.organization} · {item.name}</option>{/each}</select></label>
-        <label>게시판 분류<select bind:value={category} onchange={() => offset = 0} disabled={!desktop}><option value="">모든 분류</option>{#each result.categories as value}<option value={value}>{value}</option>{/each}</select></label>
-        {#if page !== 'opportunities'}<label>정렬<select bind:value={sort} onchange={() => offset = 0} disabled={!desktop}>{#if page === 'search'}<option value="relevance">관련도순</option>{/if}<option value="newest">게시일 최신순</option><option value="oldest">게시일 오래된순</option></select></label>{/if}
+    {#if phone}
+      <!-- The phone (PHASE6-PLAN §2.1): a group's boards stay a row of chips; the rest folds into 거르기. -->
+      {@render boardChipRow()}
+      <div class="phone-filter-bar">
+        <button class="button secondary small filter-open" bind:this={filterButton} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-describedby={filterSummary.length ? 'filter-summary' : undefined} disabled={!desktop} onclick={() => filtersOpen = true}><Icon name="filter" size={17} />거르기{#if filterSummary.length}<span class="filter-count" aria-hidden="true">{filterSummary.length}</span>{/if}</button>
+        {#if filterSummary.length}<span class="filter-summary" id="filter-summary">{filterSummary.join(' · ')}</span>{/if}
       </div>
-      {#if page === 'inbox' && chipGroup && chipBoards.length > 1}
-        <div class="board-chips" role="group" aria-label={`${chipGroup.name} 게시판`}>
-          <button class="chip" aria-pressed={source === groupScope(chipGroup.id)} disabled={!desktop} onclick={() => chooseScope(groupScope(chipGroup.id))}>전체</button>
-          {#each chipBoards as item (item.id)}<button class="chip" aria-pressed={source === item.id} disabled={!desktop} onclick={() => chooseScope(item.id)}>{item.name}</button>{/each}
-        </div>
+      {#if filtersOpen}
+        <dialog class="filter-sheet sheet" aria-labelledby="filter-sheet-title" bind:this={filterSheet} {@attach showSheet}
+          oncancel={(event) => { event.preventDefault(); closeFilters(); }} onclose={closeFilters}>
+          <header class="sheet-head"><h2 id="filter-sheet-title">거르기</h2><SheetClose onclick={closeFilters} /></header>
+          <div class="sheet-body filter-sheet-body">{@render filterFields()}{@render aiChipRow()}{@render filterChecks()}</div>
+          <footer class="sheet-foot"><button class="button" onclick={closeFilters}>{loading ? '불러오는 중…' : `공지 ${result.total.toLocaleString('ko-KR')}개 보기`}</button></footer>
+        </dialog>
       {/if}
-      {#if aiCounts && (aiChips.length || aiCategory)}
-        <div class="ai-category-chips" role="group" aria-label="AI 분류">
-          <span class="ai-category-label" aria-hidden="true">AI 분류</span>
-          <button class="chip" aria-pressed={!aiCategory} disabled={!desktop} onclick={() => chooseAiCategory('')}>전체</button>
-          {#each aiChips as row (row.category)}<button class="chip" aria-pressed={aiCategory === row.category} disabled={!desktop} onclick={() => chooseAiCategory(row.category)}>{row.category} <span class="chip-count">{row.count.toLocaleString('ko-KR')}</span></button>{/each}
-        </div>
-      {/if}
-      {#if page === 'inbox'}<label class="archive-checkbox"><input type="checkbox" bind:checked={unread} onchange={() => offset = 0} disabled={!desktop} /> 읽지 않은 공지만</label>{/if}
-      {#if page === 'opportunities'}<label class="archive-checkbox"><input type="checkbox" bind:checked={includeClosed} onchange={() => offset = 0} disabled={!desktop} /> 마감 지난 공지도 보기</label>{/if}
+    {:else}
+    <div class="archive-toolbar">
+      {@render filterFields()}
+      {@render boardChipRow()}
+      {@render aiChipRow()}
+      {@render filterChecks()}
     </div>
+    {/if}
     {#if page === 'inbox' && feedNotice}
       <div class="banner" class:error={feedNotice.result === 'update_required'} role="status" transition:slide><Icon name="info" /><div>
         {#if feedNotice.result === 'update_required'}<strong>공지 피드를 받으려면 앱을 업데이트하세요</strong><p>공지 피드 형식이 바뀌어 이 버전에서는 새 공지를 받을 수 없습니다. 받은 공지는 그대로 볼 수 있습니다.</p>
@@ -724,8 +920,11 @@
       <ul class="notice-list" aria-label="공지 목록">
         {#each listRows as { item, folded, member } (item.id)}
           {@const hiddenUnread = expandedDuplicates[item.id] ? 0 : folded.filter((copy) => !copy.is_read).length}
-          <li class:notice-unread={!item.is_read || hiddenUnread > 0} class:notice-duplicate-member={member} class:has-duplicates={folded.length > 0} class:is-selecting={selecting} class:in-trash={page === 'trash'} animate:flip in:slide={{ duration: member ? 180 : 0 }}>
-            {#if selecting}<input class="notice-select" type="checkbox" aria-label={`${item.title} 선택`} checked={chosen.has(item.id)} onchange={() => choose(item.id)} />{/if}
+          <!-- A 기회 whose deadline has not passed offers 계획 세우기, due then (PHASE4-PLAN §2.6). -->
+          {@const plannable = page === 'opportunities' && Boolean(onplan) && !selecting && !deadlines.get(item.id)?.closed}
+          <li class:has-plan={plannable} class:notice-unread={!item.is_read || hiddenUnread > 0} class:notice-duplicate-member={member} class:has-duplicates={folded.length > 0} class:is-selecting={selecting} class:in-trash={page === 'trash'} animate:flip in:slide={{ duration: member ? 180 : 0 }}>
+            {#if selecting && phone}<label class="notice-select-target"><input class="notice-select" type="checkbox" aria-label={`${item.title} 선택`} checked={chosen.has(item.id)} onchange={() => choose(item.id)} /></label>
+            {:else if selecting}<input class="notice-select" type="checkbox" aria-label={`${item.title} 선택`} checked={chosen.has(item.id)} onchange={() => choose(item.id)} />{/if}
             <button class="notice-open" id={`notice-${item.id}`} onclick={() => open(item)}>
               <span class="notice-title"><span class="notice-read-dot" aria-hidden="true"></span><Highlighted text={item.title} {query} /><span class="sr-only">{item.is_read ? '읽음' : '읽지 않음'}{hiddenUnread ? `, 접힌 같은 공지 ${hiddenUnread}건 읽지 않음` : ''}</span></span>
               <span class="notice-meta"><span>{item.source_name}</span><time datetime={item.published_at}>{archiveDate(item.published_at)}</time>{#if item.category}<span>{item.category}</span>{/if}{#if deadlines.get(item.id)}{@const deadline = deadlines.get(item.id)!}<span class="notice-deadline" class:closed={deadline.closed} class:soon={!deadline.closed && deadline.day <= soonDay}>{deadlineLabel(deadline, listToday, clock.format)}</span>{/if}</span>
@@ -741,6 +940,7 @@
               <button class="notice-trash icon-button" aria-label={`${item.title} 휴지통으로 이동`} disabled={trashBusy} onclick={() => void moveToTrash([item.id], true)}><Icon name="trash" size={18} /></button>
               <button class="notice-save icon-button" aria-label={`${item.title} ${item.saved ? '저장 해제' : '보관함에 저장'}`} class:is-saved={item.saved} disabled={pendingSaves[item.id]} onclick={() => save(item)}><Icon name="bookmark" size={19} /></button>
             {/if}
+            {#if plannable}<button class="text-button notice-plan" aria-label={`${item.title} 계획 세우기`} onclick={() => onplan?.(opportunityPlan(item, deadlines.get(item.id) ?? null))}>계획 세우기</button>{/if}
             {#if folded.length}<button class="text-button notice-duplicate-toggle" aria-expanded={Boolean(expandedDuplicates[item.id])} onclick={() => expandedDuplicates = { ...expandedDuplicates, [item.id]: !expandedDuplicates[item.id] }}>{expandedDuplicates[item.id] ? `같은 공지 ${folded.length}건 접기` : `같은 공지 ${folded.length}건 펼치기${hiddenUnread ? ` · 읽지 않음 ${hiddenUnread}건` : ''}`}</button>{/if}
           </li>
         {/each}
@@ -752,3 +952,74 @@
     {/if}
   </section>
 {/if}
+
+<style>
+  /* A 기회 row's 계획 세우기 sits under its title, as the folded copies' toggle does. */
+  .notice-list li.has-plan { flex-wrap: wrap; }
+  .notice-plan { margin: -6px 0 8px 22px; font-size: 12px; }
+  .notice-plan + .notice-duplicate-toggle { margin-left: 14px; }
+  /* The phone (PHASE6-PLAN §2.1–2.2): 앞으로 7일 follows the picks in the one column, its rows two
+     steps up and tall enough to tap. */
+  :global(:root[data-form=phone]) .week-pane .event { min-height: 44px; align-content: center; padding-block: 7px; }
+  :global(:root[data-form=phone]) .week-pane .event-title { font-size: 15px; }
+  :global(:root[data-form=phone]) .week-pane .event-meta { font-size: 13px; }
+  :global(:root[data-form=phone]) .week-pane .day-more-link { min-height: 44px; }
+  /* The notice lists on the phone (PHASE6-PLAN §2.1–2.2, task C29): one column of rows, their
+     trash and save buttons, the heading's and the paging's actions a thumb's size, text two steps
+     up. A group's board chips slide sideways in one row; the other filters are in the 거르기 sheet. */
+  :global(:root[data-form=phone]) .first-run { padding: 16px; font-size: 15px; }
+  :global(:root[data-form=phone]) .first-run h2 { font-size: 18px; }
+  :global(:root[data-form=phone]) .first-run .button { min-height: 44px; }
+  :global(:root[data-form=phone]) :is(.pane-heading, .recommendation-empty) .text-button { min-width: 44px; min-height: 44px; }
+  :global(:root[data-form=phone]) .recommendation-empty p { font-size: 14px; }
+  :global(:root[data-form=phone]) .archive-search { min-height: 48px; padding: 2px 2px 2px 14px; }
+  :global(:root[data-form=phone]) .archive-search input { height: 44px; font-size: 16px; }
+  :global(:root[data-form=phone]) .archive-search > button { min-height: 44px; padding-inline: 12px; }
+  :global(:root[data-form=phone]) .archive-view .footnote { font-size: 13px; line-height: 1.7; }
+  :global(:root[data-form=phone]) .board-chips { flex-wrap: nowrap; overflow-x: auto; margin: 0 calc(-1 * var(--gutter)) 8px; padding: 2px var(--gutter); scrollbar-width: none; overscroll-behavior-x: contain; }
+  :global(:root[data-form=phone]) .board-chips .chip { flex: none; min-height: 44px; padding-inline: 16px; font-size: 15px; }
+  :global(:root[data-form=phone]) .phone-filter-bar { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin: 2px 0 12px; }
+  :global(:root[data-form=phone]) .filter-open { min-height: 44px; gap: 6px; padding-inline: 14px; }
+  :global(:root[data-form=phone]) .filter-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--accent-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+  :global(:root[data-form=phone]) .filter-summary { flex: 1 1 160px; min-width: 0; font-size: 14px; color: var(--secondary); overflow-wrap: anywhere; }
+  :global(:root[data-form=phone]) .filter-sheet-body { display: grid; align-content: start; gap: 18px; }
+  :global(:root[data-form=phone]) .filter-sheet-body .archive-filters { display: grid; gap: 16px; }
+  :global(:root[data-form=phone]) .filter-sheet-body .archive-filters label { gap: 8px; font-size: 14px; }
+  :global(:root[data-form=phone]) .filter-sheet-body .archive-filters select { width: 100%; min-width: 0; max-width: none; }
+  :global(:root[data-form=phone]) .filter-sheet-body .ai-category-chips { gap: 8px; }
+  :global(:root[data-form=phone]) .filter-sheet-body .ai-category-label { flex-basis: 100%; margin: 0; font-size: 14px; }
+  :global(:root[data-form=phone]) .filter-sheet-body .chip { min-height: 44px; padding-inline: 14px; font-size: 15px; }
+  :global(:root[data-form=phone]) .archive-checkbox { min-height: 44px; padding-bottom: 0; gap: 12px; font-size: 15px; }
+  :global(:root[data-form=phone]) .archive-checkbox input { width: 20px; height: 20px; }
+  :global(:root[data-form=phone]) .archive-list-heading { flex-wrap: wrap; gap: 0 12px; padding-bottom: 8px; }
+  :global(:root[data-form=phone]) .archive-list-heading h2 { font-size: 17px; }
+  :global(:root[data-form=phone]) .archive-list-heading h2 .muted { font-size: 15px; }
+  :global(:root[data-form=phone]) .heading-actions { flex-wrap: wrap; gap: 0 4px; margin-left: auto; }
+  :global(:root[data-form=phone]) :is(.heading-actions, .archive-error, .banner) .text-button { min-width: 44px; min-height: 44px; padding-inline: 8px; }
+  :global(:root[data-form=phone]) .bulk-bar { gap: 6px 12px; font-size: 14px; }
+  :global(:root[data-form=phone]) .bulk-bar .button { min-height: 44px; }
+  :global(:root[data-form=phone]) .notice-list li:hover { background: transparent; border-radius: 0; }
+  :global(:root[data-form=phone]) .notice-open { padding: 12px 100px 12px 18px; }
+  :global(:root[data-form=phone]) .notice-meta { font-size: 13px; }
+  :global(:root[data-form=phone]) .notice-snippet { font-size: 14px; line-height: 1.7; }
+  :global(:root[data-form=phone]) :is(.notice-resource-warning, .notice-duplicate-note, .notice-meaning-note, .notice-ai-preview .ai-tag) { font-size: 13px; }
+  :global(:root[data-form=phone]) .notice-ai-preview { margin-top: 0; }
+  :global(:root[data-form=phone]) :is(.notice-save, .notice-trash) { top: 4px; width: 44px; height: 44px; border-color: transparent; }
+  :global(:root[data-form=phone]) .notice-save { right: 0; }
+  :global(:root[data-form=phone]) .notice-trash { right: 48px; }
+  /* 휴지통's 복원 and 영구 삭제 go under the title, which keeps the row's width. */
+  :global(:root[data-form=phone]) .notice-list li.in-trash { flex-wrap: wrap; }
+  :global(:root[data-form=phone]) .notice-list li.in-trash .notice-open { padding-right: 0; }
+  :global(:root[data-form=phone]) .notice-trash-actions { position: static; flex-basis: 100%; gap: 8px; margin: -6px 0 6px; padding-left: 10px; font-size: 15px; }
+  :global(:root[data-form=phone]) .notice-trash-actions .text-button { min-width: 44px; min-height: 44px; padding-inline: 8px; }
+  :global(:root[data-form=phone]) .notice-select-target { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: 2px 0 0 0; }
+  :global(:root[data-form=phone]) .notice-select-target .notice-select { width: 20px; height: 20px; margin: 0; }
+  :global(:root[data-form=phone]) .notice-list li.is-selecting .notice-open { padding-left: 4px; }
+  :global(:root[data-form=phone]) :is(.notice-plan, .notice-duplicate-toggle) { min-height: 44px; margin-block: -10px 2px; font-size: 14px; }
+  :global(:root[data-form=phone]) .archive-pagination { gap: 16px; font-size: 14px; }
+  :global(:root[data-form=phone]) .archive-pagination .button { min-width: 64px; min-height: 44px; justify-content: center; }
+  :global(:root[data-form=phone]) .archive-empty :is(h2) { font-size: 17px; }
+  :global(:root[data-form=phone]) .archive-empty p { font-size: 14px; }
+  :global(:root[data-form=phone]) .archive-empty .button { min-height: 44px; }
+  :global(:root[data-form=phone]) .archive-view :is(.loading, .archive-feedback, .archive-error) { font-size: 14px; }
+</style>

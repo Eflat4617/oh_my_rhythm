@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- The Beat icon's own background (assets/branding/beat.svg), so the
+       adaptive icon's mask shows no edge around the rounded square. -->
+  <color name="ic_launcher_background">#344C43</color>
+</resources>

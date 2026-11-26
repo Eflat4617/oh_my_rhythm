@@ -1,0 +1,10 @@
+{
+  "$id": "llm.bad_keyword.v1",
+  "type": "object",
+  "properties": {
+    "email": {
+      "type": "string",
+      "format": "email"
+    }
+  }
+}

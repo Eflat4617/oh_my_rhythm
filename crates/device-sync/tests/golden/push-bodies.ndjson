@@ -1,0 +1,7 @@
+{"provider":"fcm","token":"cZ1x:APA91bF-golden_token","key":"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c","categories":["cybercampus","replan"],"sensitivity":"important","quiet":{"start_minute":1380,"end_minute":420,"time_zone":"Asia/Seoul"}}
+{"providers":["fcm"],"registration":{"provider":"fcm","categories":["cybercampus","replan"],"sensitivity":"important","quiet":{"start_minute":1380,"end_minute":420,"time_zone":"Asia/Seoul"},"registered_at_ms":1764000000000}}
+{"providers":[],"registration":null}
+{"removed":true}
+{"category":"cybercampus","title":"새 과제: 자료구조 3","body":"마감 12월 1일 23:59","target":"assignment/42","dedupe":"assignment:42:new","admits":["important","all"],"expires_at_ms":1764086400000}
+{"category":"replan","title":"다시 맞추기 제안","body":""}
+{"devices":2,"queued":1,"duplicates":0,"filtered":1,"skipped":0}

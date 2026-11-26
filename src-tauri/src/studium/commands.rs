@@ -1,13 +1,15 @@
 use super::{controller::CompletionHandle, model::Snapshot};
+#[cfg(feature = "app")]
+use crate::AppState;
 use crate::{
     archive::sync::{SharedStore, Transport},
     operation_gate::{AdmissionGate, AdmissionLease, MaintenanceReservation},
     storage::Store,
-    AppState,
+    Core,
 };
 use std::sync::{atomic::AtomicBool, Arc};
 
-fn snapshot(state: &AppState, store: &Store) -> Result<Snapshot, String> {
+fn snapshot(state: &Core, store: &Store) -> Result<Snapshot, String> {
     snapshot_with_store(&state.studium, store)
 }
 
@@ -19,9 +21,11 @@ fn snapshot_with_store(
     value.automatic.interval_minutes = store.studium_auto_interval()?;
     value.favorites = store.studium_favorites()?;
     value.alert_rules = store.studium_alert_rules()?;
+    value.focus = store.studium_focus()?;
     Ok(value)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_save_alert(
     state: tauri::State<'_, AppState>,
@@ -45,6 +49,7 @@ pub(crate) async fn studium_save_alert(
     snapshot(&state, &store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_notification_activation(
     state: tauri::State<'_, AppState>,
@@ -53,6 +58,7 @@ pub(crate) async fn studium_notification_activation(
     state.studium_notifications.take_activation()
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_save_favorites(
     state: tauri::State<'_, AppState>,
@@ -76,6 +82,7 @@ fn save_favorites_with_store(
     snapshot_with_store(controller, store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_save_interval(
     state: tauri::State<'_, AppState>,
@@ -89,6 +96,32 @@ pub(crate) async fn studium_save_interval(
     snapshot(&state, &store)
 }
 
+/// "집중과 함께 쓰기" (DECISIONS D41): saves the choice only. No seat check
+/// starts, and nothing it turns on ever asks the school server.
+#[cfg(feature = "app")]
+#[tauri::command]
+pub(crate) async fn studium_save_focus(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<Snapshot, String> {
+    let _lease = state.operation_gate.shared().await?;
+    let store = state.store.lock().map_err(|_| "설정 잠금 오류")?;
+    let value = save_focus_with_store(&state.studium, &store, enabled)?;
+    // The mini window reads the choice from the snapshot it is sent.
+    state.studium_views.refresh();
+    Ok(value)
+}
+
+fn save_focus_with_store(
+    controller: &super::controller::Controller,
+    store: &Store,
+    enabled: bool,
+) -> Result<Snapshot, String> {
+    store.studium_save_focus(enabled)?;
+    snapshot_with_store(controller, store)
+}
+
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_automatic_start(
     state: tauri::State<'_, AppState>,
@@ -131,6 +164,7 @@ pub(crate) async fn automatic_start_with_transport<T: Transport + Clone + 'stati
     snapshot_with_store(controller, &store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_automatic_pause(
     state: tauri::State<'_, AppState>,
@@ -148,6 +182,7 @@ pub(crate) async fn studium_automatic_pause(
     snapshot(&state, &store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_snapshot(
     state: tauri::State<'_, AppState>,
@@ -157,11 +192,13 @@ pub(crate) async fn studium_snapshot(
     snapshot(&state, &store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_status(state: tauri::State<'_, AppState>) -> Result<Snapshot, String> {
     studium_snapshot(state).await
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_save_preferences(
     state: tauri::State<'_, AppState>,
@@ -176,6 +213,7 @@ pub(crate) async fn studium_save_preferences(
     snapshot(&state, &store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_set_view_room(
     state: tauri::State<'_, AppState>,
@@ -188,6 +226,7 @@ pub(crate) async fn studium_set_view_room(
     snapshot(&state, &store)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_start(state: tauri::State<'_, AppState>) -> Result<Snapshot, String> {
     start_with_transport(
@@ -264,6 +303,7 @@ pub(crate) fn reserve_maintenance(
     Ok((reservation, controller.completion()))
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn studium_cancel(
     state: tauri::State<'_, AppState>,
@@ -276,5 +316,6 @@ pub(crate) async fn studium_cancel(
     snapshot(&state, &store)
 }
 
-#[cfg(test)]
+// Turning 열람실 off goes through the app's extension switch (`commands.rs`).
+#[cfg(all(test, feature = "app"))]
 mod tests;

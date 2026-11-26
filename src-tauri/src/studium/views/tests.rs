@@ -261,6 +261,7 @@ fn fixture() -> Snapshot {
         favorites: Default::default(),
         alert_rules: Default::default(),
         alert_error: None,
+        focus: false,
     }
 }
 
@@ -318,4 +319,17 @@ fn tooltip_is_bounded_in_utf16_while_the_menu_keeps_all_rooms() {
     assert!(tooltip.starts_with("Rhythm"));
     assert_eq!(rows.len(), 7);
     assert_eq!(tray_tooltip(&[]), "Rhythm");
+}
+
+#[test]
+fn show_main_goes_to_the_window_or_the_focus_page_and_nowhere_else() {
+    assert_eq!(MainTarget::parse(None), Ok(MainTarget::Window));
+    assert_eq!(MainTarget::parse(Some("focus")), Ok(MainTarget::Focus));
+    for other in ["", "Focus", "studium", "settings"] {
+        assert_eq!(
+            MainTarget::parse(Some(other)),
+            Err("열 화면을 확인해 주세요.".into()),
+            "{other}"
+        );
+    }
 }

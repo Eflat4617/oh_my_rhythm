@@ -1,4 +1,18 @@
+// How the Android app's process ends (a plain exit aborts in another thread).
+#[cfg(target_os = "android")]
+pub(crate) mod exit_android;
+// Linux's login startup and tray (DECISIONS D80).
+#[cfg(all(target_os = "linux", feature = "app"))]
+mod autostart_linux;
+// The window, the tray and login startup: only the app has them. The data
+// folder's lock below is the core's too (PHASE8-PLAN §2.1).
+#[cfg(feature = "app")]
 pub mod lifecycle;
+#[cfg(all(target_os = "linux", feature = "app"))]
+mod tray_linux;
+// Wayland activation tokens handed to GTK (notifications and the tray).
+#[cfg(all(target_os = "linux", feature = "app"))]
+pub(crate) mod wayland_activation;
 #[cfg(windows)]
 mod windows_autostart;
 #[cfg(any(windows, test))]
@@ -38,7 +52,7 @@ use tauri::{
     AppHandle,
 };
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), feature = "app"))]
 pub fn install_menu(_app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }

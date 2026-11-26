@@ -8,7 +8,7 @@ AI summaries (Qwen3.5 2B/4B and Gemma 4 E2B/E4B generation, optional vision proj
 
 ## Runtime
 
-Inference runs in upstream `llama-server` from llama.cpp build **b12068** (`0.8.0-dev`, commit `4402e6540`), pinned with per-archive size and SHA-256 in `scripts/llama-cpp.json`: `macos-arm64` (Metal) and `win-cpu-x64`. It runs only as an embedding server (`--embedding`, with the model's pooling mode); no remote tokenizer is used. How Rhythm runs it is in [architecture](ARCHITECTURE.md#inference-process).
+Inference runs in upstream `llama-server` from llama.cpp build **b12068** (`0.8.0-dev`, commit `4402e6540`), pinned with per-archive size and SHA-256 in `scripts/llama-cpp.json`: `macos-arm64` (Metal) and `win-cpu-x64`. (포크에서 바뀜: DECISIONS D81: and `ubuntu-x64`, the Linux CPU build, [Linux](LINUX.md#local-ai-llamacpp)) (포크에서 바뀜: DECISIONS D89: and `ubuntu-arm64`, the server's shared embedding, [SYNC.md](SYNC.md) "The shared embedding"; its accuracy on that build is not measured) It runs only as an embedding server (`--embedding`, with the model's pooling mode); no remote tokenizer is used. How Rhythm runs it is in [architecture](ARCHITECTURE.md#inference-process).
 
 ## Server embedding (Workers AI)
 
@@ -73,7 +73,7 @@ Measured on one Mac (macOS 27.2, M1 Pro, 16 GiB) with the staged `llama-server`,
 | bge-m3 Q8_0 | `gpustack/bge-m3-GGUF` `2d48f17…`, 634,553,760 B | 1024 | 17/18 (`ambiguous` → wrong) | 40–58 ms | 0.84 GiB | 0.9 s |
 | multilingual-e5-small | `rodion-m/multilingual-e5-small-gguf` `a4ad957…` fp32, 476,369,248 B | 384 | 6/18 | 5–8 ms | 0.61 GiB | 0.4 s |
 
-The `cstr` and `TwinSunsLLC` Q8_0 e5-small conversions failed to load in b12068 (`bert model needs to define token type count`); only the `rodion-m` fp32 conversion loaded. Qwen3-Embedding was also run on macOS CPU (`-ngl 0 --device none`): 18/18 at title + 300 characters, 237 ms/notice, 2.2 GiB peak RSS. These are synthetic fixtures and authored prototypes, not a broad Korean accuracy rate. Windows CPU classification ran once on one PC (36 Cybercampus notices, #271, [Windows validation](WINDOWS_VALIDATION.md#v2-feed-cpu-classifier-and-release-build-271)); its accuracy was not measured. bge-m3 and e5-small are not shipped.
+The `cstr` and `TwinSunsLLC` Q8_0 e5-small conversions failed to load in b12068 (`bert model needs to define token type count`); only the `rodion-m` fp32 conversion loaded. Qwen3-Embedding was also run on macOS CPU (`-ngl 0 --device none`): 18/18 at title + 300 characters, 237 ms/notice, 2.2 GiB peak RSS. These are synthetic fixtures and authored prototypes, not a broad Korean accuracy rate. Windows CPU classification ran once on one PC (36 Cybercampus notices, #271, [Windows validation](WINDOWS_VALIDATION.md#v2-feed-cpu-classifier-and-release-build-271)); its accuracy was not measured. (포크에서 바뀜: DECISIONS D81: the Linux CPU build, on one laptop with an Intel Core i7-12700H, 2026-11-25: 15/18 at title + 1,000 characters through the app's own classifier, the shipped configuration's three misses with `long` → 학사 and `long_tail_correction` → 수업; the ignored evaluation gave 15/18 at 300, 800 and 1,500 characters with max scoring, 541 ms per notice at title + 300 characters and a 1.63 GiB peak, while other builds shared the CPU; [Linux](LINUX.md#local-ai-llamacpp)) bge-m3 and e5-small are not shipped.
 
 To reproduce, download a candidate into an isolated directory and run:
 

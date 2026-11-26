@@ -12,30 +12,55 @@ macro_rules! source_label {
     };
 }
 
+pub(crate) mod ai_jobs;
 mod archive;
+pub(crate) mod assistant;
 pub mod calendar;
+pub(crate) mod campus;
 pub mod cybercampus;
+pub(crate) mod device_sync;
 pub(crate) mod feed;
 #[cfg(test)]
 mod feed_tests;
+#[cfg(feature = "app")]
 pub(crate) use archive::search_terms;
+pub(crate) use archive::{check_article, enable_board_group, select_board, store_article};
 #[cfg(test)]
 mod archive_tests;
 pub mod intelligence;
 #[cfg(test)]
 mod intelligence_tests;
 pub mod notice_dates;
+pub(crate) mod notice_reading;
 #[cfg(any(windows, test))]
 pub(crate) mod notification_activation;
 pub mod personalization;
 #[cfg(test)]
 mod personalization_tests;
+pub(crate) mod planner;
+#[cfg(test)]
+mod planner_tests;
 pub mod proactive;
 #[cfg(test)]
 mod proactive_tests;
+pub(crate) mod semester;
+#[cfg(feature = "headless")]
+pub(crate) mod server_alerts;
+#[cfg(any(feature = "headless", test))]
+pub(crate) mod server_feed;
+pub(crate) mod server_settings;
 pub mod studium;
 pub(crate) mod studium_alerts;
 pub(crate) mod trash;
+#[cfg(test)]
+mod wal_tests;
+/// What a command or loop says when the store failed: the reason goes to the
+/// log, the sentence to the person.
+pub(crate) fn storage_error(error: String) -> String {
+    eprintln!("Storage: {error}");
+    "로컬 데이터를 읽거나 저장하지 못했습니다. 저장 공간과 파일 권한을 확인해 주세요.".into()
+}
+
 /// A fresh store in a temporary directory that lives as long as the guard.
 #[cfg(test)]
 pub(crate) fn temp_store() -> (tempfile::TempDir, Store) {
@@ -44,13 +69,106 @@ pub(crate) fn temp_store() -> (tempfile::TempDir, Store) {
     (directory, store)
 }
 
-pub(crate) const SCHEMA_VERSION: i64 = 42;
+pub(crate) const SCHEMA_VERSION: i64 = 60;
+/// The most bytes `rhythm.sqlite3-wal` keeps once SQLite has checkpointed
+/// it (`PRAGMA journal_size_limit`): 1000 pages, what SQLite's automatic
+/// checkpoint waits for, fit in it.
+pub(crate) const WAL_SIZE_LIMIT: i64 = 4 << 20;
+/// Why a file a newer build wrote is refused, for Rhythm's schema and the
+/// planner's alike.
+pub(crate) const NEWER_SCHEMA: &str =
+    "더 새로운 Rhythm에서 만든 데이터베이스입니다. 앱을 업데이트해 주세요.";
 
 // Statements that roll a test profile back below the migration that added each
 // object, newest first; a rollback test joins the ones that migration needs
 // and keeps its own `PRAGMA user_version`. 036 needs none: it rebuilds
 // `notice_classifications` and can run again; nor does 040, which only clears
-// data. 037 and later add their fragment here.
+// data. 037 and later add their fragment here. The planner's own tables are
+// versioned by its `schema_migration` table, not `user_version`, and stay
+// through a rollback (reopening finds them current); a test that needs a
+// profile without them builds it from `MIGRATIONS[..42]` (`planner_tests`).
+// 045 (block reminders) leaves planner data alone; every rollback below it
+// starts with its fragment. 046 (AI 도우미) comes before it in every chain,
+// and 047 (다시 맞추기 detection and alerts) before that, and 048 (열람실 ×
+// 집중) before that, and 049 (학기) before that, and 050 (공지에서 요건
+// 읽기) before that, and 051 (생활 정보) before that, and 052 (강좌 시간)
+// before that, except where the script drops `cybercampus_courses` itself,
+// and 053 (과부하 주 알림) before that, and 054 (학생식당 식단) before that,
+// and 055 (기기 동기화) before that, and 056 (추론 강도) before that, and
+// 057 (서버 작업 설정) before that, and 058 (AI 작업) before that, and 059
+// (공급자 종류) before that, and 060 (공용 피드의 새 공지) before that, in
+// every chain.
+// 049 leaves the planner's terms and the appointments' kinds to the core's
+// 0015, which stays. 052's columns go last first: `end_local`'s CHECK names
+// the other two.
+// 055's change triggers exist only while sync is on; a profile rolled back
+// with them in place drops them at its next open, before migrating.
+#[cfg(test)]
+pub(crate) const UNDO_SERVER_FEED: &str = "DROP TABLE server_feed_cursor; ";
+#[cfg(test)]
+pub(crate) const UNDO_PROVIDER: &str = "ALTER TABLE assistant_settings DROP COLUMN provider; \
+    ALTER TABLE server_settings DROP COLUMN ai_provider; ";
+#[cfg(test)]
+pub(crate) const UNDO_AI_JOBS: &str = "DROP TABLE ai_job; ";
+#[cfg(test)]
+pub(crate) const UNDO_SERVER_SETTINGS: &str = "DROP TABLE server_settings; ";
+#[cfg(test)]
+pub(crate) const UNDO_REASONING_EFFORT: &str =
+    "ALTER TABLE assistant_settings DROP COLUMN reasoning_effort; ";
+#[cfg(test)]
+pub(crate) const UNDO_DEVICE_SYNC: &str =
+    "DROP TABLE device_sync_conflicts; DROP TABLE device_sync_parked; \
+    DROP TABLE device_sync_dirty; DROP TABLE device_sync_shadow; DROP TABLE device_sync_config; \
+    DROP TABLE device_sync_device; ";
+#[cfg(test)]
+pub(crate) const UNDO_CAFETERIA: &str =
+    "DROP TABLE campus_cafeteria_state; DROP TABLE campus_cafeteria_items; \
+    DROP TABLE campus_cafeteria_weeks; ALTER TABLE campus_settings DROP COLUMN cafeteria_daily; \
+    ALTER TABLE campus_settings DROP COLUMN cafeteria_menu; ";
+#[cfg(test)]
+pub(crate) const UNDO_OVERLOAD_ALERTS: &str = "DROP TABLE planner_overload_check; \
+    DROP TABLE planner_overload_alert_tokens; DROP TABLE planner_overload_alerts; ";
+#[cfg(test)]
+pub(crate) const UNDO_COURSE_TIMES: &str = "ALTER TABLE cybercampus_courses DROP COLUMN end_local; \
+    ALTER TABLE cybercampus_courses DROP COLUMN start_local; ALTER TABLE cybercampus_courses DROP COLUMN weekdays; ";
+#[cfg(test)]
+pub(crate) const UNDO_CAMPUS: &str = "DROP TABLE campus_calendar_state; DROP TABLE campus_events; DROP TABLE campus_calendar_years; \
+    DROP TABLE campus_settings; DELETE FROM extension_preferences WHERE extension_id='campus'; ";
+#[cfg(test)]
+pub(crate) const UNDO_NOTICE_REQUIREMENTS: &str =
+    "ALTER TABLE assistant_settings DROP COLUMN notice_requirements; ";
+#[cfg(test)]
+pub(crate) const UNDO_SEMESTER: &str =
+    "DROP TABLE semester_settings; DELETE FROM extension_preferences WHERE extension_id='semester'; ";
+#[cfg(test)]
+pub(crate) const UNDO_STUDIUM_FOCUS: &str = "ALTER TABLE studium_preferences DROP COLUMN focus; ";
+#[cfg(test)]
+pub(crate) const UNDO_REPLAN_ALERTS: &str = "DROP TABLE planner_replan_alert_tokens; DROP TABLE planner_replan_alerts; ALTER TABLE proactive_settings DROP COLUMN replan_alerts; ALTER TABLE proactive_settings DROP COLUMN replan_detection; ";
+#[cfg(test)]
+pub(crate) const UNDO_ASSISTANT: &str =
+    "DROP TABLE assistant_settings; DELETE FROM extension_preferences WHERE extension_id='assistant'; ";
+#[cfg(test)]
+pub(crate) const UNDO_BLOCK_REMINDERS: &str = "DROP TABLE planner_block_reminder_tokens; DROP TABLE planner_block_reminders; ALTER TABLE proactive_settings DROP COLUMN block_reminders; ";
+// 044 moved the calendar todos into `task`: its fragment rebuilds the empty
+// tables as 043 left them, and the tasks stay, so a reopened profile shows
+// them once.
+#[cfg(test)]
+pub(crate) const UNDO_TODO_TASKS: &str = "DROP TABLE task_reminder_state; DROP TABLE calendar_reminder_tokens; \
+    CREATE TABLE calendar_todos(id INTEGER PRIMARY KEY,title TEXT NOT NULL,day TEXT NOT NULL,time TEXT,memo TEXT NOT NULL DEFAULT '',\
+    done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)),created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),document_id INTEGER,\
+    reminder_minutes INTEGER CHECK(reminder_minutes IS NULL OR reminder_minutes IN (0,10,30,60,1440)),\
+    reminder_sent INTEGER NOT NULL DEFAULT 0 CHECK(reminder_sent IN (0,1))); \
+    CREATE INDEX calendar_todos_day ON calendar_todos(day, time); \
+    CREATE INDEX calendar_todos_document ON calendar_todos(document_id) WHERE document_id IS NOT NULL; \
+    CREATE TRIGGER calendar_todos_document_deleted AFTER DELETE ON documents BEGIN \
+    UPDATE calendar_todos SET document_id=NULL WHERE document_id=OLD.id; END; \
+    CREATE TABLE calendar_reminder_tokens(token_hash TEXT PRIMARY KEY CHECK(length(token_hash)=64),\
+    todo_id INTEGER NOT NULL REFERENCES calendar_todos(id) ON DELETE CASCADE,expires_at TEXT NOT NULL,created_at TEXT NOT NULL); \
+    CREATE INDEX calendar_reminder_tokens_expiry ON calendar_reminder_tokens(expires_at); ";
+#[cfg(test)]
+pub(crate) const UNDO_PLANNER_EXTENSION: &str =
+    "DELETE FROM extension_preferences WHERE extension_id='planner'; ";
 #[cfg(test)]
 pub(crate) const UNDO_KNOWN_BOARDS: &str = "DROP TABLE feed_known_boards; ";
 #[cfg(test)]
@@ -93,7 +211,7 @@ pub(crate) const UNDO_STUDIUM: &str =
 pub(crate) const UNDO_GROUPS: &str = "ALTER TABLE sources DROP COLUMN group_id; ALTER TABLE sources DROP COLUMN selected; DROP TABLE source_groups; ";
 
 /// Ordered schema migrations; index `n` upgrades `user_version` n to n+1.
-pub(super) const MIGRATIONS: [&str; 42] = [
+pub(super) const MIGRATIONS: [&str; 60] = [
     include_str!("../../migrations/001_foundation.sql"),
     include_str!("../../migrations/002_archive.sql"),
     include_str!("../../migrations/003_intelligence.sql"),
@@ -136,14 +254,48 @@ pub(super) const MIGRATIONS: [&str; 42] = [
     include_str!("../../migrations/040_board_crawl_state.sql"),
     include_str!("../../migrations/041_feed_previous_manifest.sql"),
     include_str!("../../migrations/042_feed_known_boards.sql"),
+    include_str!("../../migrations/043_planner_extension.sql"),
+    include_str!("../../migrations/044_planner_todos.sql"),
+    include_str!("../../migrations/045_block_reminders.sql"),
+    include_str!("../../migrations/046_assistant.sql"),
+    include_str!("../../migrations/047_replan_alerts.sql"),
+    include_str!("../../migrations/048_studium_focus.sql"),
+    include_str!("../../migrations/049_semester.sql"),
+    include_str!("../../migrations/050_notice_requirements.sql"),
+    include_str!("../../migrations/051_campus.sql"),
+    include_str!("../../migrations/052_course_times.sql"),
+    include_str!("../../migrations/053_overload_alerts.sql"),
+    include_str!("../../migrations/054_cafeteria_menu.sql"),
+    include_str!("../../migrations/055_device_sync.sql"),
+    include_str!("../../migrations/056_reasoning_effort.sql"),
+    include_str!("../../migrations/057_server_settings.sql"),
+    include_str!("../../migrations/058_ai_jobs.sql"),
+    include_str!("../../migrations/059_assistant_provider.sql"),
+    include_str!("../../migrations/060_server_feed.sql"),
 ];
 
-fn migrate(connection: &mut Connection, version: i64) -> Result<(), String> {
+/// Applies Rhythm's pending migrations and, at schema 42, the planner's
+/// (`planner::prepare`): its migrations and owner row are brought up to date
+/// before 043 runs, or after Rhythm's own when the profile is already past 42.
+fn migrate(
+    connection: &mut Connection,
+    version: i64,
+    planner: &planner::PlannerPorts,
+) -> Result<(), String> {
+    let mut planner_ready = false;
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        if index >= planner::PLANNER_AFTER && !planner_ready {
+            planner::prepare(connection, planner)?;
+            planner_ready = true;
+        }
         let transaction = connection.transaction().map_err(|e| e.to_string())?;
         // 033 drops the remote engine's origin, the only pointer to its API key.
         if index == 32 {
             intelligence::clear_retired_remote_key(&transaction);
+        }
+        // 044 needs new ids and the owner's zone, which SQL has neither of.
+        if index == 43 {
+            calendar::move_todos_to_tasks(&transaction, planner)?;
         }
         transaction
             .execute_batch(migration)
@@ -161,6 +313,49 @@ fn migrate(connection: &mut Connection, version: i64) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
         transaction.commit().map_err(|e| e.to_string())?;
+    }
+    if !planner_ready {
+        planner::prepare(connection, planner)?;
+    }
+    Ok(())
+}
+
+/// Whether the extension `id` is on; an extension never switched is off.
+pub(crate) fn extension_enabled(connection: &Connection, id: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT enabled FROM extension_preferences WHERE extension_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .or_else(|e| {
+            if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+                Ok(false)
+            } else {
+                Err(e)
+            }
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// The notification tokens an extension turned off no longer honors: a
+/// notification it sent earlier must not navigate. The 알림·백그라운드
+/// extension owns them all. Run in the transaction that turned it off, here
+/// (`Store::set_enabled`) or by another device's choice (device sync).
+pub(crate) fn clear_extension_tokens(connection: &Connection, id: &str) -> rusqlite::Result<()> {
+    use crate::extensions::{CALENDAR, PLANNER, PROACTIVE, SEMESTER, STUDIUM};
+    if matches!(id, STUDIUM | PROACTIVE) {
+        connection.execute("DELETE FROM studium_alert_tokens", [])?;
+    }
+    if matches!(id, CALENDAR | PROACTIVE) {
+        connection.execute("DELETE FROM calendar_reminder_tokens", [])?;
+    }
+    if matches!(id, PLANNER | PROACTIVE) {
+        connection.execute("DELETE FROM planner_block_reminder_tokens", [])?;
+        connection.execute("DELETE FROM planner_replan_alert_tokens", [])?;
+    }
+    if matches!(id, PLANNER | SEMESTER | PROACTIVE) {
+        connection.execute("DELETE FROM planner_overload_alert_tokens", [])?;
     }
     Ok(())
 }
@@ -195,9 +390,27 @@ pub struct StorageInfo {
 pub struct Store {
     connection: Connection,
     path: PathBuf,
+    /// Clock, ids and owner zone of the planner use-cases (`planner_read`/`planner_write`).
+    planner: planner::PlannerPorts,
+    /// The sync server's clock minus this device's, as the runner last
+    /// measured it (0 before it has): the repair after a merge decides which
+    /// blocks have started by the server's time (DECISIONS D72). In memory.
+    device_sync_server_offset_ms: std::sync::atomic::AtomicI64,
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_ports(path, planner::PlannerPorts::system())
+    }
+    /// Opens the store with the planner's clock, ids and owner zone given.
+    /// Order (PHASE2-PLAN §2.1): Rhythm 1–42, the planner's migrations, its
+    /// owner and Inbox, Rhythm 43 and later. A newer Rhythm or planner schema
+    /// is refused before anything is written. Device sync's change triggers
+    /// are dropped before any migration and follow sync's state once the
+    /// profile is current (`device_sync.rs`).
+    pub(crate) fn open_with_ports(
+        path: &Path,
+        planner: planner::PlannerPorts,
+    ) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -209,25 +422,67 @@ impl Store {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         if version > SCHEMA_VERSION {
-            return Err(
-                "더 새로운 Rhythm에서 만든 데이터베이스입니다. 앱을 업데이트해 주세요.".into(),
-            );
+            return Err(NEWER_SCHEMA.into());
         }
+        let planner_pending = planner::check_schema(&connection)?;
         connection
-            .execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; \
+                 PRAGMA journal_size_limit={WAL_SIZE_LIMIT};"
+            ))
             .map_err(|e| e.to_string())?;
-        migrate(&mut connection, version)?;
+        // Migrations run as on a device with sync off; its triggers come
+        // back once the profile is current.
+        if version < SCHEMA_VERSION || planner_pending {
+            device_sync::before_migrations(&connection)?;
+        }
+        migrate(&mut connection, version, &planner)?;
         let store = Self {
             connection,
             path: path.into(),
+            planner,
+            device_sync_server_offset_ms: std::sync::atomic::AtomicI64::new(0),
         };
+        store.device_sync_open()?;
         store.reset_interrupted()?;
         store.reset_ai_interrupted()?;
+        store.sweep_ai_runs();
         // A seat toast from an earlier process, including one that exited
         // without its shutdown cleanup, must not navigate this session.
         store.studium_alert_invalidate_tokens()?;
         store.calendar_reminder_invalidate_tokens()?;
+        store.planner_block_reminder_invalidate_tokens()?;
+        store.planner_replan_alert_invalidate_tokens()?;
+        store.planner_overload_alert_invalidate_tokens()?;
+        // The last process never closed its connection: what its log still
+        // holds, and what the migrations wrote, goes into the database once.
+        store.trim_wal();
         Ok(store)
+    }
+    /// Copies the write-ahead log into the database and cuts the file to
+    /// zero bytes (`wal_checkpoint(TRUNCATE)`). The app never closes its
+    /// connection (Tauri ends the process with `exit`, Android with
+    /// `_exit`), so SQLite never removes the log itself: opening the store
+    /// trims what the last process left, a feed file (a first sync writes the
+    /// whole mirror in one transaction) trims what it wrote, and
+    /// [`WAL_SIZE_LIMIT`] cuts the log back at the write after any other
+    /// large one. This connection is the database's only one, so no reader
+    /// holds the checkpoint back. Best effort: an untrimmed log stays valid,
+    /// and the next open tries again.
+    pub(crate) fn trim_wal(&self) {
+        // The first column is 1 when another connection kept the checkpoint
+        // from finishing within the busy timeout.
+        match self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            }) {
+            Ok(0) => {}
+            Ok(_) => eprintln!(
+                "Storage: the write-ahead log was not trimmed: another connection holds it"
+            ),
+            Err(error) => eprintln!("Storage: the write-ahead log was not trimmed: {error}"),
+        }
     }
     pub fn settings(&self) -> Result<Settings, String> {
         self.connection
@@ -322,20 +577,7 @@ impl Store {
         Ok(())
     }
     pub fn enabled(&self, id: &str) -> Result<bool, String> {
-        self.connection
-            .query_row(
-                "SELECT enabled FROM extension_preferences WHERE extension_id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .or_else(|e| {
-                if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
-                    Ok(false)
-                } else {
-                    Err(e)
-                }
-            })
-            .map_err(|e| e.to_string())
+        extension_enabled(&self.connection, id)
     }
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         let transaction = self
@@ -343,25 +585,8 @@ impl Store {
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
         transaction.execute("INSERT INTO extension_preferences(extension_id,enabled) VALUES(?1,?2) ON CONFLICT(extension_id) DO UPDATE SET enabled=excluded.enabled",params![id,enabled]).map_err(|e|e.to_string())?;
-        if !enabled
-            && matches!(
-                id,
-                crate::extensions::STUDIUM | crate::extensions::PROACTIVE
-            )
-        {
-            transaction
-                .execute("DELETE FROM studium_alert_tokens", [])
-                .map_err(|e| e.to_string())?;
-        }
-        if !enabled
-            && matches!(
-                id,
-                crate::extensions::CALENDAR | crate::extensions::PROACTIVE
-            )
-        {
-            transaction
-                .execute("DELETE FROM calendar_reminder_tokens", [])
-                .map_err(|e| e.to_string())?;
+        if !enabled {
+            clear_extension_tokens(&transaction, id).map_err(|e| e.to_string())?;
         }
         transaction.commit().map_err(|e| e.to_string())
     }
@@ -499,7 +724,7 @@ mod tests {
             .unwrap()
             .connection
             .execute_batch(
-                &format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}{UNDO_AUTO_TRASH}
+                &format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}{UNDO_AUTO_TRASH}
                  UPDATE settings SET theme='dark',clock_format='24h';
                  PRAGMA user_version=25;"),
             )
@@ -605,7 +830,7 @@ mod tests {
             let path = dir.path().join("db");
             {
                 let mut connection = Connection::open(&path).unwrap();
-                migrate(&mut connection, 0).unwrap();
+                migrate(&mut connection, 0, &planner::PlannerPorts::system()).unwrap();
                 // Rebuild a schema-19 profile: drop what 020 added.
                 connection
                     .execute_batch(&format!(
@@ -615,7 +840,7 @@ mod tests {
                            VALUES('cybercampus','사이버캠퍼스','서강대학교','','https://eclass.sogang.ac.kr/','cybercampus',1,{subscribed}),
                                  ('sogang-academic','학사','서강대학교','','https://www.sogang.ac.kr/','sogang',1,1);
                          INSERT INTO source_extensions VALUES('cybercampus','sogang_notices'),('sogang-academic','sogang_notices');
-                         {UNDO_GROUPS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                         {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_GROUPS}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                          PRAGMA user_version=19;",
                         notices = notices as i32,
                         subscribed = subscribed as i32,
@@ -655,7 +880,7 @@ mod tests {
             .unwrap()
             .connection
             .execute_batch(
-                &format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                &format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                  UPDATE settings SET theme='dark',energy_profile='eco',interests='장학금';
                  PRAGMA user_version=23;"),
             )
@@ -709,7 +934,7 @@ mod tests {
             db.set_enabled("search", true).unwrap();
             db.connection
                 .execute_batch(
-                    &format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                    &format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                      DELETE FROM extension_preferences WHERE extension_id='calendar';
                      PRAGMA user_version=21;"),
                 )

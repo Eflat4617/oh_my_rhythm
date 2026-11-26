@@ -107,7 +107,7 @@ fn studium_interval_upgrade_preserves_released_trash_state_and_settings() {
         .connection
         .execute_batch(
             &format!("INSERT INTO deleted_notices(source_id,external_id) VALUES('one','removed');
-             {UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}
+             {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_INTERVAL}
              PRAGMA user_version=26;"),
         )
         .unwrap();
@@ -672,6 +672,41 @@ fn selected_revision_snippet_uses_its_own_body() {
     assert_eq!(old.item.title, "원래 제목");
     assert_eq!(old.body_text, "이전 버전 본문");
     assert_eq!(old.item.snippet, "이전 버전 본문");
+}
+
+#[test]
+fn items_carry_the_board_id_of_their_notice() {
+    let (_directory, store) = database();
+    let id = store
+        .upsert_article(
+            "one",
+            &article("551681", "장학 공지", "장학금 신청 안내", "2026-10-01"),
+            true,
+        )
+        .unwrap()
+        .0;
+    assert_eq!(store.document(id, None).unwrap().item.external_id, "551681");
+    // Without terms the list reads the preview columns, with them the whole body.
+    for query in ["", "장학금"] {
+        let page = store
+            .archive_query(&ArchiveQuery {
+                query: query.into(),
+                source_id: None,
+                group_id: None,
+                category: None,
+                ai_category: None,
+                saved_only: false,
+                unread_only: false,
+                trashed: false,
+                ascending: false,
+                opportunities: false,
+                include_closed: false,
+                offset: 0,
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(page.items[0].external_id, "551681", "query {query:?}");
+    }
 }
 
 #[test]
@@ -1705,7 +1740,7 @@ fn schema_ten_upgrade_keeps_archive_and_adds_skipped_articles() {
                  ALTER TABLE ai_preferences DROP COLUMN classification_enabled;
                  DROP TABLE IF EXISTS cybercampus_tasks; DROP TABLE IF EXISTS cybercampus_courses;
                  ALTER TABLE settings DROP COLUMN onboarding_completed;
-                 {UNDO_GROUPS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                 {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_GROUPS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                  PRAGMA user_version=10;"
             ))
             .unwrap();
@@ -1757,7 +1792,7 @@ fn schema_eleven_upgrade_retries_mislabeled_and_newly_allowed_resources() {
                  ALTER TABLE ai_preferences DROP COLUMN classification_enabled;
                  DROP TABLE IF EXISTS cybercampus_tasks; DROP TABLE IF EXISTS cybercampus_courses;
                  ALTER TABLE settings DROP COLUMN onboarding_completed;
-                 {UNDO_GROUPS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                 {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_GROUPS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                  PRAGMA user_version=11;"
             ))
             .unwrap();
@@ -1790,7 +1825,7 @@ fn retired_eng_newsletter_row_is_removed_but_archived_data_is_kept() {
             .execute_batch(
                 &format!("DROP TABLE cybercampus_tasks; DROP TABLE cybercampus_courses;
                  ALTER TABLE settings DROP COLUMN onboarding_completed;
-                 {UNDO_GROUPS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                 {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_GROUPS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                  PRAGMA user_version=16"),
             )
             .unwrap();
@@ -2091,7 +2126,7 @@ fn schema_twenty_upgrade_keeps_every_subscription_with_groups_on() {
         store
             .connection
             .execute_batch(
-                &format!("{UNDO_GROUPS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                &format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_GROUPS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                  PRAGMA user_version=20;"),
             )
             .unwrap();
@@ -2385,6 +2420,20 @@ fn notice_todo_link_follows_trash_and_is_cleared_by_permanent_deletion() {
         .0;
     let todo = store.calendar_create_todo(&linked_todo(Some(id))).unwrap();
     assert_eq!(todo.document_id, Some(id));
+    let other = store
+        .upsert_article(
+            "one",
+            &article("b", "기숙사 신청", "본문", "2026-11-01"),
+            true,
+        )
+        .unwrap()
+        .0;
+    store
+        .calendar_create_todo(&crate::storage::calendar::TodoInput {
+            day: "2026-11-21".into(),
+            ..linked_todo(Some(other))
+        })
+        .unwrap();
     let listed = || store.calendar_todos("2026-11-20", "2026-11-20").unwrap();
 
     // A new revision of the notice leaves the user's todo as it was.
@@ -2399,7 +2448,7 @@ fn notice_todo_link_follows_trash_and_is_cleared_by_permanent_deletion() {
     // Editing keeps the link even when the input names none.
     let edited = store
         .calendar_update_todo(
-            todo.id,
+            &todo.id,
             &crate::storage::calendar::TodoInput {
                 title: "서류 제출".into(),
                 ..linked_todo(None)
@@ -2432,15 +2481,31 @@ fn notice_todo_link_follows_trash_and_is_cleared_by_permanent_deletion() {
         (kept[0].title.as_str(), kept[0].document_id),
         ("서류 제출", None)
     );
-    let stored: Option<i64> = store
-        .connection
-        .query_row(
-            "SELECT document_id FROM calendar_todos WHERE id=?1",
-            [todo.id],
-            |r| r.get(0),
-        )
+    let stored = store
+        .planner_read(|unit| {
+            ohmydate_app::tasks::get(unit, &ohmydate_domain::Id::parse(&todo.id).unwrap())
+        })
+        .unwrap()
         .unwrap();
-    assert_eq!(stored, None, "the trigger clears the stored link");
+    assert_eq!(
+        stored.origin, None,
+        "permanent deletion clears the stored link"
+    );
+    assert_eq!(
+        stored.version.get(),
+        3,
+        "through the planner, so the task's version moves"
+    );
+    assert_eq!(
+        store
+            .calendar_todos("2026-11-21", "2026-11-21")
+            .unwrap()
+            .into_iter()
+            .map(|todo| todo.document_id)
+            .collect::<Vec<_>>(),
+        [Some(other)],
+        "a todo made from another notice keeps its link"
+    );
     assert!(store.calendar_create_todo(&linked_todo(Some(id))).is_err());
     assert!(store
         .calendar_create_todo(&linked_todo(Some(id + 1000)))
@@ -2454,11 +2519,12 @@ fn schema_thirty_upgrade_keeps_todos_without_links() {
     store
         .set_enabled(crate::extensions::CALENDAR, true)
         .unwrap();
-    store.calendar_create_todo(&linked_todo(None)).unwrap();
+    // The todo goes in as schema 30 kept it: `calendar_todos` without a link.
     store
         .connection
         .execute_batch(&format!(
-            "{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}
+            "{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}
+             INSERT INTO calendar_todos(title,day,time,memo) VALUES('신청 마감','2026-11-20','18:00','');
              PRAGMA user_version=30;"
         ))
         .unwrap();
@@ -2709,7 +2775,7 @@ fn schema_thirty_one_upgrade_backfills_dates_and_rolls_back_on_failure() {
         .unwrap();
     store.set_document_state(id, None, Some(true)).unwrap();
     let rollback = &format!(
-        "{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}
+        "{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}
                     PRAGMA user_version=31;"
     );
     store.connection.execute_batch(rollback).unwrap();
@@ -2806,7 +2872,7 @@ fn schema_40_clears_public_board_crawl_state_and_keeps_cybercampus() {
         store
             .connection
             .execute_batch(&format!(
-                "{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}PRAGMA user_version=39;"
+                "{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}PRAGMA user_version=39;"
             ))
             .unwrap();
     }

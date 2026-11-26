@@ -125,8 +125,7 @@ fn parse_time(text: &str, now: i64) -> Result<String, String> {
             .with_ymd_and_hms(year, month, day, hour, minute, second)
             .single()
             .ok_or("페이지 시각이 잘못되었습니다.")?;
-        let age = now.saturating_sub(time.timestamp());
-        if !(-60..=300).contains(&age) {
+        if !source_age_ok(now, time.timestamp()) {
             return Err("페이지 시각이 오래되었거나 PC 시계와 맞지 않습니다.".into());
         }
         return Ok(time
@@ -134,6 +133,14 @@ fn parse_time(text: &str, now: i64) -> Result<String, String> {
             .to_rfc3339_opts(SecondsFormat::Secs, true));
     }
     Err("페이지 기준 시각을 찾지 못했습니다.".into())
+}
+
+/// The bounded-age policy for a page's source time (KST, as printed on the
+/// page): at most 60 seconds ahead of and five minutes behind `received`,
+/// both Unix seconds. The block reminder's seat line applies it again to a
+/// kept observation (`studium::focus`).
+pub fn source_age_ok(received: i64, source: i64) -> bool {
+    (-60..=300).contains(&received.saturating_sub(source))
 }
 
 pub fn timestamp_seconds(value: &str) -> Result<i64, String> {

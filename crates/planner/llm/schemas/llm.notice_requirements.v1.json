@@ -1,0 +1,48 @@
+{
+  "$id": "llm.notice_requirements.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "requirements", "deliverables", "deadlineCandidate", "notes"],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "requirements": {
+      "type": "array",
+      "maxItems": 8,
+      "examples": [["requirement"]],
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "deliverables": {
+      "type": "array",
+      "maxItems": 6,
+      "examples": [["deliverable"]],
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 150
+      }
+    },
+    "deadlineCandidate": {
+      "anyOf": [
+        { "type": "string", "pattern": "^d[1-9][0-9]?$" },
+        { "type": "null" }
+      ]
+    },
+    "notes": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    }
+  }
+}

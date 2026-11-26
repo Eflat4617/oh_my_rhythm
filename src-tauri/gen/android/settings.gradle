@@ -1,0 +1,54 @@
+include ':app'
+
+apply from: 'tauri.settings.gradle'
+
+// Server push (PHASE8-PLAN §2.6, DECISIONS D88; docs/ANDROID.md "Server push"): the
+// :push module holds Firebase Cloud Messaging and PushService. It is part of the
+// build only with the Firebase app's values, which stay outside the repository like
+// the signing key: RHYTHM_ANDROID_FIREBASE, or
+// ~/.config/ohmyrhythm-android/firebase.properties, names project_id,
+// mobilesdk_app_id, current_key and project_number (the fields of the app's
+// google-services.json; validation_mobilesdk_app_id, if the .validation package has
+// an app of its own). Without that file, or with -PrhythmPush=false
+// (ORG_GRADLE_PROJECT_rhythmPush=false), the APK carries neither FCM nor the service
+// and the app says that push is not in this build; -PrhythmPush=true requires the
+// file. No value is ever printed.
+def rhythmPush = providers.gradleProperty('rhythmPush').orNull
+if (rhythmPush != null && !(rhythmPush in ['true', 'false'])) {
+    throw new GradleException("rhythmPush is true or false, not ${rhythmPush}.")
+}
+def firebasePath = providers.environmentVariable('RHYTHM_ANDROID_FIREBASE').orNull ?:
+    "${providers.systemProperty('user.home').get()}/.config/ohmyrhythm-android/firebase.properties"
+def firebaseText = rhythmPush == 'false' ? null :
+    providers.fileContents(layout.rootDirectory.file(firebasePath)).asText.orNull
+def firebase = null
+if (firebaseText != null) {
+    def values = new Properties()
+    values.load(new StringReader(firebaseText))
+    def read = { String key, pattern, boolean required ->
+        def value = values.getProperty(key)?.trim()
+        if (!value) {
+            if (required) throw new GradleException("${firebasePath} does not name ${key} (docs/ANDROID.md \"Server push\").")
+            return ''
+        }
+        if (!(value ==~ pattern)) {
+            throw new GradleException("${firebasePath}: ${key} does not read as a Firebase ${key}; its value is not shown.")
+        }
+        value
+    }
+    def number = read('project_number', /[0-9]{1,20}/, true)
+    def appId = /1:${number}:android:[0-9a-f]{1,64}/
+    firebase = [
+        project_id: read('project_id', /[a-z][a-z0-9-]{4,28}[a-z0-9]/, true),
+        mobilesdk_app_id: read('mobilesdk_app_id', appId, true),
+        validation_mobilesdk_app_id: read('validation_mobilesdk_app_id', appId, false),
+        current_key: read('current_key', /AIza[0-9A-Za-z_-]{35}/, true),
+        project_number: number,
+    ]
+} else if (rhythmPush == 'true') {
+    throw new GradleException("-PrhythmPush=true needs the Firebase app's values at ${firebasePath} (docs/ANDROID.md \"Server push\").")
+}
+gradle.ext.rhythmFirebase = firebase
+if (firebase != null) {
+    include ':push'
+}

@@ -30,6 +30,10 @@ pub enum Access {
     /// Manual reading-room lookup, exact host/port/routes only. No retries.
     #[cfg(feature = "studium")]
     Studium,
+    /// 생활 정보's academic calendar page and 학생식당 menu (the only POST,
+    /// `Client::post`), exact routes only (`campus.rs`). One retry.
+    #[cfg(feature = "campus")]
+    Campus,
 }
 /// Hosts a job collects from at once, and so requests one client has in flight.
 pub const MAX_HOSTS: usize = 3;
@@ -123,18 +127,49 @@ impl Client {
         cancel: &AtomicBool,
         access: Access,
     ) -> Result<Fetch, FetchError> {
-        validate(url, access)?;
+        self.request(url, validators, None, max_bytes, cancel, access)
+            .await
+    }
+    /// One JSON POST under the same rules as `get`. Only an access with a
+    /// POST route allows it (`validate_post`: 생활 정보's 학생식당 menu).
+    pub async fn post(
+        &self,
+        url: &Url,
+        body: &[u8],
+        max_bytes: usize,
+        cancel: &AtomicBool,
+        access: Access,
+    ) -> Result<Fetch, FetchError> {
+        self.request(url, None, Some(body), max_bytes, cancel, access)
+            .await
+    }
+    async fn request(
+        &self,
+        url: &Url,
+        validators: Option<(Option<String>, Option<String>)>,
+        body: Option<&[u8]>,
+        max_bytes: usize,
+        cancel: &AtomicBool,
+        access: Access,
+    ) -> Result<Fetch, FetchError> {
+        validate_request(url, body, access)?;
         if max_bytes == 0 || max_bytes > 20 * 1024 * 1024 {
             return Err("허용된 다운로드 크기를 초과했습니다.".into());
         }
         let _permit = tokio::select! {value=self.inflight.acquire()=>value.map_err(|_|"다운로드 작업이 종료되었습니다.")?, _=cancelled(cancel)=>return Err("사용자가 동기화를 중단했습니다.".into())};
-        let attempts = if is_studium(access) { 1 } else { 3 };
+        let attempts = if is_studium(access) {
+            1
+        } else if is_campus(access) {
+            2
+        } else {
+            3
+        };
         for attempt in 0..attempts {
             if cancel.load(Ordering::Acquire) {
                 return Err("사용자가 동기화를 중단했습니다.".into());
             }
             let outcome = tokio::select! {
-                result=tokio::time::timeout(ATTEMPT_WAIT,self.attempt(url,validators.clone(),max_bytes,cancel,access))=>match result {Ok(value)=>value,Err(_)=>Err(Failure::Retry(TIMED_OUT.into()))},
+                result=tokio::time::timeout(ATTEMPT_WAIT,self.attempt(url,validators.clone(),body,max_bytes,cancel,access))=>match result {Ok(value)=>value,Err(_)=>Err(Failure::Retry(TIMED_OUT.into()))},
                 _=cancelled(cancel)=>return Err("사용자가 동기화를 중단했습니다.".into()),
             };
             match outcome {
@@ -199,12 +234,13 @@ impl Client {
         &self,
         original: &Url,
         validators: Option<(Option<String>, Option<String>)>,
+        body: Option<&[u8]>,
         max_bytes: usize,
         cancel: &AtomicBool,
         access: Access,
     ) -> Result<Fetch, Failure> {
         let url = original;
-        validate(url, access).map_err(|error| Failure::Fatal(error.into()))?;
+        validate_request(url, body, access).map_err(|error| Failure::Fatal(error.into()))?;
         let host = url
             .host_str()
             .ok_or_else(|| Failure::Fatal("학교 서버 주소가 올바르지 않습니다.".into()))?;
@@ -254,7 +290,14 @@ impl Client {
         // Held until the response headers arrive, so the server sees one
         // request at a time; the body streams without it.
         let gate = self.pace(server, cancel).await?;
-        let mut request = client.get(url.clone()).header(
+        let mut request = match body {
+            None => client.get(url.clone()),
+            Some(body) => client
+                .post(url.clone())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.to_vec()),
+        }
+        .header(
             header::ACCEPT,
             if url.path() == "/robots.txt" {
                 "text/plain,*/*;q=0.1"
@@ -428,6 +471,14 @@ fn is_studium(access: Access) -> bool {
 fn is_studium(_: Access) -> bool {
     false
 }
+#[cfg(feature = "campus")]
+fn is_campus(access: Access) -> bool {
+    access == Access::Campus
+}
+#[cfg(not(feature = "campus"))]
+fn is_campus(_: Access) -> bool {
+    false
+}
 /// Sectigo Public Server Authentication Root R46, the root of the
 /// `libseat.sogang.ac.kr` chain (provenance in `certificates/README.md`).
 #[cfg(feature = "studium")]
@@ -458,10 +509,30 @@ const BODY_WAIT: Duration = Duration::from_secs(90);
 const ATTEMPT_WAIT: Duration = Duration::from_secs(120);
 const CONNECTION_FAILED: &str =
     "학교 서버에 안전하게 연결하지 못했습니다. 연결 상태나 인증서 구성을 확인해 주세요.";
+/// A JSON POST an access may send: only 생활 정보's 학생식당 menu, to its exact
+/// route with a body in exactly the page's form (`campus::validate_menu_request`).
+pub fn validate_post(url: &Url, body: &[u8], access: Access) -> Result<(), String> {
+    #[cfg(feature = "campus")]
+    if access == Access::Campus {
+        return crate::campus::validate_menu_request(url, body);
+    }
+    let _ = (url, body, access);
+    Err(BLOCKED.into())
+}
+fn validate_request(url: &Url, body: Option<&[u8]>, access: Access) -> Result<(), String> {
+    match body {
+        None => validate(url, access),
+        Some(body) => validate_post(url, body, access),
+    }
+}
 pub fn validate(url: &Url, access: Access) -> Result<(), String> {
     #[cfg(feature = "studium")]
     if access == Access::Studium {
         return crate::studium::validate_url(url);
+    }
+    #[cfg(feature = "campus")]
+    if access == Access::Campus {
+        return crate::campus::validate_url(url);
     }
     if validate_url(url).is_ok() || (access == Access::EmbeddedImage && third_party_image(url)) {
         Ok(())
@@ -495,6 +566,19 @@ pub trait Transport: Send + Sync {
         cancel: &'a AtomicBool,
         access: Access,
     ) -> impl Future<Output = Result<Fetch, FetchError>> + Send + 'a;
+    /// One JSON POST (`Client::post`); only 생활 정보's 학생식당 menu sends
+    /// one. Transports that never post keep this refusal.
+    fn post<'a>(
+        &'a self,
+        url: &'a Url,
+        body: &'a [u8],
+        limit: usize,
+        cancel: &'a AtomicBool,
+        access: Access,
+    ) -> impl Future<Output = Result<Fetch, FetchError>> + Send + 'a {
+        let _ = (url, body, limit, cancel, access);
+        std::future::ready(Err(BLOCKED.into()))
+    }
 }
 impl Transport for Client {
     async fn server(&self, host: &str) -> Option<IpAddr> {
@@ -509,6 +593,16 @@ impl Transport for Client {
         access: Access,
     ) -> Result<Fetch, FetchError> {
         self.get(url, validators, limit, cancel, access).await
+    }
+    async fn post(
+        &self,
+        url: &Url,
+        body: &[u8],
+        limit: usize,
+        cancel: &AtomicBool,
+        access: Access,
+    ) -> Result<Fetch, FetchError> {
+        Client::post(self, url, body, limit, cancel, access).await
     }
 }
 #[cfg(test)]

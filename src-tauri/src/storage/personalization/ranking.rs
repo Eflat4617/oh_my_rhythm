@@ -90,7 +90,7 @@ pub(super) const CANDIDATE_COLUMNS: &str = concat!("d.id,d.source_id,", source_l
                     CASE WHEN EXISTS(SELECT 1 FROM resources r WHERE r.document_id=d.id
                          AND r.revision_id=(SELECT MAX(rv.id) FROM document_revisions rv WHERE rv.document_id=d.id)
                          AND r.status<>'downloaded') THEN 'missing_resources' ELSE 'archived' END,
-                    f.updated_at,s.subscribed,s.organization,d.last_revision_at");
+                    f.updated_at,s.subscribed,s.organization,d.last_revision_at,d.external_id");
 
 pub(super) fn fts_phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
@@ -143,7 +143,7 @@ pub(super) fn map_candidate(
     let feedback_updated_at = row.get(14)?;
     let mut full_text_matches = 0u32;
     for index in 0..term_count {
-        if row.get::<_, bool>(18 + index)? {
+        if row.get::<_, bool>(19 + index)? {
             full_text_matches |= 1u32 << index;
         }
     }
@@ -151,6 +151,7 @@ pub(super) fn map_candidate(
         item: DocumentItem {
             id: row.get(0)?,
             source_id: row.get(1)?,
+            external_id: row.get(18)?,
             source_name: row.get(2)?,
             title: row.get(3)?,
             author: row.get(4)?,
@@ -254,6 +255,105 @@ pub(super) struct ScoredCandidate {
     negative_interest_matches: Vec<String>,
     positive_feedback: bool,
     negative_feedback: bool,
+}
+
+/// The liked anchors' condition and time (`d`, its `document_state u` and
+/// `personalization_feedback f`), and the disliked ones'.
+const LIKED: &str = "f.value IS NOT 'not_interested' AND (u.saved=1
+               OR (f.value='interested' AND f.updated_at>=date('now','-365 days')))";
+const LIKED_AT: &str = "max(COALESCE(u.saved_at,''),COALESCE(f.updated_at,''))";
+const DISLIKED: &str = "f.value='not_interested' AND f.updated_at>=date('now','-365 days')";
+const DISLIKED_AT: &str = "f.updated_at";
+
+/// [`Store::similarity_anchors`]'s notices on `connection` that meet
+/// `condition`, newest by `at` first, each with that time.
+fn anchors_in(
+    connection: &rusqlite::Connection,
+    condition: &str,
+    at: &str,
+    local_model: Option<&str>,
+) -> Result<Vec<(Anchor, String)>, String> {
+    connection
+        .prepare(&format!(
+            "SELECT d.id,d.title,{VECTOR_COLUMNS},COALESCE({at},'') FROM documents d
+             LEFT JOIN document_state u ON u.document_id=d.id
+             LEFT JOIN personalization_feedback f ON f.document_id=d.id
+             {}
+             WHERE {HAS_VECTOR} AND {NOT_TRASHED} AND ({condition})
+             ORDER BY {at} DESC,d.id DESC LIMIT {SIMILARITY_ANCHOR_LIMIT}",
+            vector_join(LATEST_REVISION)
+        ))
+        .map_err(|e| e.to_string())?
+        .query_map(params![FEED_MODEL, local_model], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .map(|row| row.map_err(|e| e.to_string()))
+        // A damaged vector only drops that notice, as in semantic search.
+        .filter_map(|row| match row {
+            Ok((document_id, title, dim, bytes, at)) => {
+                decode_vector(dim, &bytes).ok().map(|vector| {
+                    Ok((
+                        Anchor {
+                            document_id,
+                            title,
+                            vector,
+                        },
+                        at,
+                    ))
+                })
+            }
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
+}
+
+/// [`Store::attach_vectors`] on `connection`.
+fn attach_vectors_in(
+    connection: &rusqlite::Connection,
+    context: &ScoringContext,
+    candidates: &mut [Candidate],
+) -> Result<(), String> {
+    let Some(similarity) = &context.similarity else {
+        return Ok(());
+    };
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let ids = serde_json::to_string(&candidates.iter().map(|c| c.item.id).collect::<Vec<_>>())
+        .map_err(|e| e.to_string())?;
+    let mut vectors = HashMap::with_capacity(candidates.len());
+    for row in connection
+        .prepare(&format!(
+            "SELECT d.id,{VECTOR_COLUMNS} FROM documents d {}
+             WHERE d.id IN (SELECT value FROM json_each(?)) AND {HAS_VECTOR}",
+            vector_join(LATEST_REVISION)
+        ))
+        .map_err(|e| e.to_string())?
+        .query_map(params![FEED_MODEL, similarity.local_model, ids], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+    {
+        let (document_id, dim, bytes) = row.map_err(|e| e.to_string())?;
+        if let Ok(vector) = decode_vector(dim, &bytes) {
+            vectors.insert(document_id, vector);
+        }
+    }
+    for candidate in candidates {
+        candidate.vector = vectors.remove(&candidate.item.id);
+    }
+    Ok(())
 }
 
 /// The single scoring routine behind both recommendation ranking and
@@ -491,59 +591,20 @@ impl Store {
     /// scores (365 days); a not-interested notice is never a liked anchor.
     fn similarity_anchors(&self) -> Result<Option<Similarity>, String> {
         let local_model = self.ai_embedding_model_sha()?;
-        let anchors = |condition: &str, order: &str| -> Result<Vec<Anchor>, String> {
-            self.connection
-                .prepare(&format!(
-                    "SELECT d.id,d.title,{VECTOR_COLUMNS} FROM documents d
-                     LEFT JOIN document_state u ON u.document_id=d.id
-                     LEFT JOIN personalization_feedback f ON f.document_id=d.id
-                     {}
-                     WHERE {HAS_VECTOR} AND {NOT_TRASHED} AND ({condition})
-                     ORDER BY {order},d.id DESC LIMIT {SIMILARITY_ANCHOR_LIMIT}",
-                    vector_join(LATEST_REVISION)
-                ))
-                .map_err(|e| e.to_string())?
-                .query_map(params![FEED_MODEL, local_model], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<i64>>(3)?,
-                        row.get::<_, Vec<u8>>(4)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?
-                .map(|row| row.map_err(|e| e.to_string()))
-                // A damaged vector only drops that notice, as in semantic search.
-                .filter_map(|row| match row {
-                    Ok((document_id, title, dim, bytes)) => {
-                        decode_vector(dim, &bytes).ok().map(|vector| {
-                            Ok(Anchor {
-                                document_id,
-                                title,
-                                vector,
-                            })
-                        })
-                    }
-                    Err(error) => Some(Err(error)),
-                })
-                .collect()
-        };
-        let liked = anchors(
-            "f.value IS NOT 'not_interested' AND (u.saved=1
-               OR (f.value='interested' AND f.updated_at>=date('now','-365 days')))",
-            "max(COALESCE(u.saved_at,''),COALESCE(f.updated_at,'')) DESC",
-        )?;
+        let liked = anchors_in(&self.connection, LIKED, LIKED_AT, local_model.as_deref())?;
         if liked.is_empty() {
             return Ok(None);
         }
-        let disliked = anchors(
-            "f.value='not_interested' AND f.updated_at>=date('now','-365 days')",
-            "f.updated_at DESC",
+        let disliked = anchors_in(
+            &self.connection,
+            DISLIKED,
+            DISLIKED_AT,
+            local_model.as_deref(),
         )?;
         Ok(Some(Similarity {
             local_model,
-            liked,
-            disliked,
+            liked: liked.into_iter().map(|(anchor, _)| anchor).collect(),
+            disliked: disliked.into_iter().map(|(anchor, _)| anchor).collect(),
         }))
     }
     /// Loads the candidates' latest-revision vectors when the similarity term
@@ -553,41 +614,7 @@ impl Store {
         context: &ScoringContext,
         candidates: &mut [Candidate],
     ) -> Result<(), String> {
-        let Some(similarity) = &context.similarity else {
-            return Ok(());
-        };
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let ids = serde_json::to_string(&candidates.iter().map(|c| c.item.id).collect::<Vec<_>>())
-            .map_err(|e| e.to_string())?;
-        let mut vectors = HashMap::with_capacity(candidates.len());
-        for row in self
-            .connection
-            .prepare(&format!(
-                "SELECT d.id,{VECTOR_COLUMNS} FROM documents d {}
-                 WHERE d.id IN (SELECT value FROM json_each(?)) AND {HAS_VECTOR}",
-                vector_join(LATEST_REVISION)
-            ))
-            .map_err(|e| e.to_string())?
-            .query_map(params![FEED_MODEL, similarity.local_model, ids], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?
-        {
-            let (document_id, dim, bytes) = row.map_err(|e| e.to_string())?;
-            if let Ok(vector) = decode_vector(dim, &bytes) {
-                vectors.insert(document_id, vector);
-            }
-        }
-        for candidate in candidates {
-            candidate.vector = vectors.remove(&candidate.item.id);
-        }
-        Ok(())
+        attach_vectors_in(&self.connection, context, candidates)
     }
     pub fn personalization_recommendations(
         &self,
@@ -978,4 +1005,252 @@ impl Store {
             })
             .collect())
     }
+}
+
+#[cfg(any(feature = "headless", test))]
+use crate::device_sync::records::WaitingNotice;
+
+#[cfg(any(feature = "headless", test))]
+impl Store {
+    /// Scores notices of the server's shared feed for this account, on a
+    /// server's core (PHASE8-PLAN E1; `storage/server_feed.rs`), as
+    /// [`Store::personalization_notification_scores`] scores a device's own:
+    /// the same context (this profile's interests, profile and, with the AI
+    /// extension on, anchors) and the same [`score_candidate`], with the
+    /// notices' text, vectors and full-text index read from `mirror` (the
+    /// shared feed's database, read-only) and, in place of the state tables,
+    /// what the account did with each (`waiting`, by natural key: device sync
+    /// leaves the state of a notice this profile lacks waiting here) and the
+    /// account's own subscriptions. The saved and interested notices of the
+    /// feed join this profile's anchors. `ids` are the mirror's document ids,
+    /// and the scores carry them; a missing id is left out.
+    pub(crate) fn personalization_feed_scores(
+        &self,
+        mirror: &rusqlite::Connection,
+        ids: &[i64],
+        waiting: &HashMap<(String, String), WaitingNotice>,
+    ) -> Result<Vec<PersonalizationNotificationScore>, String> {
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
+        for document_id in ids.iter().take(MAX_NOTIFICATION_SCORE_DOCUMENTS) {
+            if seen.insert(*document_id) {
+                unique.push(*document_id);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut context = self.scoring_context()?;
+        // A notice saved or marked is a preference here as on a device.
+        context.has_preferences |= waiting
+            .values()
+            .any(|state| state.saved_at.is_some() || state.feedback.is_some());
+        context.similarity = self.feed_similarity(mirror, waiting)?;
+        let subscribed: HashSet<String> = self
+            .connection
+            .prepare("SELECT id FROM sources WHERE subscribed=1")
+            .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+            .map_err(|e| e.to_string())?;
+        let id_placeholders = (1..=unique.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let term_matches_sql = matched_terms_sql(&context.terms, unique.len() + 1);
+        let sql = format!(
+            "SELECT {CANDIDATE_COLUMNS}{term_matches_sql}
+             FROM documents d
+             JOIN sources s ON s.id=d.source_id
+             LEFT JOIN document_state u ON u.document_id=d.id
+             LEFT JOIN personalization_feedback f ON f.document_id=d.id
+             WHERE d.id IN ({id_placeholders})"
+        );
+        let mut parameters: Vec<Value> = unique.iter().map(|id| Value::Integer(*id)).collect();
+        parameters.extend(
+            context
+                .terms
+                .iter()
+                .map(|term| Value::Text(term_parameter(term))),
+        );
+        let term_count = context.terms.len();
+        let mut candidates = mirror
+            .prepare(&sql)
+            .map_err(|e| e.to_string())?
+            .query_map(rusqlite::params_from_iter(parameters), |row| {
+                map_candidate(row, term_count)
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for candidate in &mut candidates {
+            let key = (
+                candidate.item.source_id.clone(),
+                candidate.item.external_id.clone(),
+            );
+            let state = waiting.get(&key).cloned().unwrap_or_default();
+            candidate.item.saved = state.saved_at.is_some();
+            candidate.feedback = state.feedback;
+            candidate.feedback_updated_at = state.feedback_updated_at;
+            candidate.source_subscribed = subscribed.contains(&candidate.item.source_id);
+        }
+        attach_vectors_in(mirror, &context, &mut candidates)?;
+        let mut scored = HashMap::with_capacity(unique.len());
+        for candidate in candidates {
+            let signals = score_candidate(&context, &candidate);
+            scored.insert(candidate.item.id, (candidate.feedback, signals));
+        }
+        Ok(unique
+            .into_iter()
+            .filter_map(|document_id| {
+                let (feedback, signals) = scored.remove(&document_id)?;
+                Some(PersonalizationNotificationScore {
+                    document_id,
+                    score: signals.score,
+                    reasons: signals.reasons,
+                    has_preferences: context.has_preferences,
+                    positive_interest_matches: signals.positive_interest_matches,
+                    explicit_interest_match: signals.explicit_interest_match,
+                    negative_interest_matches: signals.negative_interest_matches,
+                    feedback,
+                    positive_feedback: signals.positive_feedback,
+                    negative_feedback: signals.negative_feedback,
+                })
+            })
+            .collect())
+    }
+
+    /// The anchors of [`Store::personalization_feed_scores`]: this profile's
+    /// own and the feed's notices the account saved or marked (`waiting`, out
+    /// of 휴지통), read from `mirror`, the newest first as on a device. This
+    /// profile's anchors take negative ids, so no notice of the mirror is
+    /// taken for one of them. `None` while the AI extension is off or no
+    /// liked notice has a vector.
+    fn feed_similarity(
+        &self,
+        mirror: &rusqlite::Connection,
+        waiting: &HashMap<(String, String), WaitingNotice>,
+    ) -> Result<Option<Similarity>, String> {
+        if !self.enabled(crate::extensions::AI)? {
+            return Ok(None);
+        }
+        let local_model = self.ai_embedding_model_sha()?;
+        // The cutoff as the anchors' SQL reads it.
+        let year_ago: String = self
+            .connection
+            .query_row("SELECT date('now','-365 days')", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let recent = |state: &WaitingNotice| {
+            state
+                .feedback_updated_at
+                .as_deref()
+                .is_some_and(|at| at >= year_ago.as_str())
+        };
+        let mut liked_keys = Vec::new();
+        let mut disliked_keys = Vec::new();
+        for ((source, external), state) in waiting {
+            if state.trashed_at.is_some() {
+                continue;
+            }
+            let feedback = state.feedback.as_deref();
+            if feedback != Some("not_interested")
+                && (state.saved_at.is_some() || (feedback == Some("interested") && recent(state)))
+            {
+                let at = std::cmp::max(
+                    state.saved_at.clone().unwrap_or_default(),
+                    state.feedback_updated_at.clone().unwrap_or_default(),
+                );
+                liked_keys.push((source.clone(), external.clone(), at));
+            } else if feedback == Some("not_interested") && recent(state) {
+                let at = state.feedback_updated_at.clone().unwrap_or_default();
+                disliked_keys.push((source.clone(), external.clone(), at));
+            }
+        }
+        let merged = |own: Vec<(Anchor, String)>, feed: Vec<(Anchor, String)>| -> Vec<Anchor> {
+            let mut all: Vec<(Anchor, String)> = own
+                .into_iter()
+                .map(|(mut anchor, at)| {
+                    anchor.document_id = -anchor.document_id;
+                    (anchor, at)
+                })
+                .chain(feed)
+                .collect();
+            // Stable: on the same time this profile's own come first.
+            all.sort_by(|a, b| b.1.cmp(&a.1));
+            all.truncate(SIMILARITY_ANCHOR_LIMIT as usize);
+            all.into_iter().map(|(anchor, _)| anchor).collect()
+        };
+        let liked = merged(
+            anchors_in(&self.connection, LIKED, LIKED_AT, local_model.as_deref())?,
+            mirror_anchors(mirror, &liked_keys, local_model.as_deref())?,
+        );
+        if liked.is_empty() {
+            return Ok(None);
+        }
+        let disliked = merged(
+            anchors_in(
+                &self.connection,
+                DISLIKED,
+                DISLIKED_AT,
+                local_model.as_deref(),
+            )?,
+            mirror_anchors(mirror, &disliked_keys, local_model.as_deref())?,
+        );
+        Ok(Some(Similarity {
+            local_model,
+            liked,
+            disliked,
+        }))
+    }
+}
+
+/// The latest-revision vectors of the mirror's notices of `keys` (source,
+/// external id and the time the anchor sorts by), the newest first.
+#[cfg(any(feature = "headless", test))]
+fn mirror_anchors(
+    mirror: &rusqlite::Connection,
+    keys: &[(String, String, String)],
+    local_model: Option<&str>,
+) -> Result<Vec<(Anchor, String)>, String> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys = serde_json::to_string(keys).map_err(|e| e.to_string())?;
+    mirror
+        .prepare(&format!(
+            "SELECT d.id,d.title,{VECTOR_COLUMNS},json_extract(k.value,'$[2]') AS at
+             FROM json_each(?) k
+             JOIN documents d ON d.source_id=json_extract(k.value,'$[0]')
+               AND d.external_id=json_extract(k.value,'$[1]')
+             {}
+             WHERE {HAS_VECTOR}
+             ORDER BY at DESC,d.id DESC LIMIT {SIMILARITY_ANCHOR_LIMIT}",
+            vector_join(LATEST_REVISION)
+        ))
+        .map_err(|e| e.to_string())?
+        .query_map(params![keys, FEED_MODEL, local_model], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .map(|row| row.map_err(|e| e.to_string()))
+        .filter_map(|row| match row {
+            Ok((document_id, title, dim, bytes, at)) => {
+                decode_vector(dim, &bytes).ok().map(|vector| {
+                    Ok((
+                        Anchor {
+                            document_id,
+                            title,
+                            vector,
+                        },
+                        at,
+                    ))
+                })
+            }
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
 }

@@ -1,20 +1,56 @@
 [package]
 name = "rhythm"
-version = "2.1.0"
+version = "3.0.0-alpha.0"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-or-later"
 description = "Local-first personal command center"
 
+# Android loads the app as a shared library (Tauri mobile); the desktop binary
+# (`main.rs`) links the rlib. iOS would need `staticlib` too (DECISIONS U12).
+[lib]
+name = "rhythm_lib"
+crate-type = ["cdylib", "rlib"]
+
+# The desktop app, which needs the app's windows. A headless build has no
+# binary (PHASE8-PLAN §2.1).
+[[bin]]
+name = "rhythm"
+path = "src/main.rs"
+required-features = ["app"]
+
 # Used only by build.rs, which cargo-machete does not scan.
 [package.metadata.cargo-machete]
 ignored = ["tauri-build"]
 
+# `app` is the desktop and Android app: Tauri, its plugins and the windows.
+# `headless` is the core without them, which a server runs
+# (`--no-default-features --features headless`, PHASE8-PLAN §2.1): neither
+# Tauri nor GTK or WebKit is built or linked there.
+[features]
+default = ["app"]
+app = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-autostart",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-notification",
+    "dep:gio",
+]
+headless = []
+# The end-to-end test's scripted eClass on loopback (src-tauri/src/headless/
+# school.rs): a server's core built with it can be pointed at 127.0.0.1.
+# Never in a release or the workspace's builds.
+test-eclass = ["headless"]
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
 tokio = { version = "1", features = ["process", "io-util", "time", "sync", "rt-multi-thread", "macros", "fs", "net", "signal"] }
 rusqlite = { version = "0.38", default-features = false, features = ["bundled", "backup"] }
 zip = { version = "9.2.2", default-features = false, features = ["deflate"] }
@@ -28,13 +64,36 @@ sha2 = "0.10"
 url = "2"
 base64 = "0.22"
 getrandom = "0.3"
-tauri-plugin-opener = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+# Rhythm 계정 (PHASE8-PLAN §2.3, DECISIONS D85): the account key wrapped
+# under `unlock` and the secrets sealed under it are AES-256-GCM, and their
+# keys come from HKDF-SHA256 (both `ring`, already in the tree through
+# `rhythm-device-sync`); `zeroize` clears the password and the keys'
+# texts once used.
+ring = "0.17"
+zeroize = "1"
+# A password is derived from its Unicode NFC form, so the same password typed
+# on two keyboards opens the same key (F2a); already in the tree through the
+# planner's crates.
+unicode-normalization.workspace = true
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+# The planner core (crates/planner, DECISIONS D1, D15): its tables live in
+# rhythm.sqlite3 and its use-cases run on the store's connection.
+ohmydate-app = { path = "../crates/planner/app" }
+ohmydate-domain = { path = "../crates/planner/domain" }
+ohmydate-store = { path = "../crates/planner/store" }
+# The planner's LLM layer (DECISIONS D23): the transport, keys, run registry
+# and the store-backed ledger of `assistant/` plug into its gate.
+ohmydate-llm = { path = "../crates/planner/llm" }
+# Wall-clock times of planner instants in the owner's zone (the calendar's
+# todo times), with the planner's bundled time zone database.
+jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+# Device sync's records, canonical JSON and merge (docs/SYNC.md).
+rhythm-device-sync = { path = "../crates/device-sync" }
 rhythm-embed = { path = "../crates/embed" }
 rhythm-feed = { path = "../crates/feed" }
-rhythm-sources = { path = "../crates/sources", features = ["studium"] }
+rhythm-sources = { path = "../crates/sources", features = ["studium", "campus"] }
 
 # sha2 0.10 otherwise uses its software compressor on ARM. Retain full-file
 # verification; enable the reviewed accelerator only on the tested Apple target.
@@ -46,15 +105,77 @@ objc2-user-notifications = { version = "0.3.2", features = ["block2", "UNUserNot
 mac-usernotifications = { version = "=0.3.1", default-features = false }
 # Credentials (the eClass login) stay in the OS credential store, never SQLite or a file.
 keyring = { version = "4.2", default-features = false, features = ["v1", "apple-native-keyring-store"] }
-# Windows registers login startup in the per-user Run key instead.
-[target.'cfg(not(windows))'.dependencies]
-tauri-plugin-autostart = "2.7"
+# macOS login startup (LaunchAgent). Windows registers it in the per-user Run
+# key instead; Linux development builds have no login registration.
+tauri-plugin-autostart = { version = "2.7", optional = true }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "4.2", default-features = false, features = ["v1", "windows-native-keyring-store"] }
 windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Registry", "Win32_System_WinRT", "Win32_Security", "Win32_System_JobObjects"] }
 
+# The Linux credential store (DECISIONS D78, `credential_store_linux.rs`):
+# Secret Service over D-Bus (GNOME Keyring, KWallet) keeps the eClass login,
+# the AI 도우미's keys and the device sync token. Its zbus is the one the opener
+# and single-instance plugins already build (async-io, no Tokio, no TLS);
+# `secret-service` asks whether the default keyring is open without a prompt.
+# keyutils stays only to move what earlier builds kept there (until reboot).
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+secret-service = "5"
+linux-keyutils-keyring-store = "1"
+# OS notifications (DECISIONS D79, `proactive/notifier_linux.rs`): the
+# desktop's notification server over the session D-Bus. zbus is already in
+# the tree through the opener and single-instance plugins (same version and
+# features); futures-util reads its signal streams.
+zbus = "5"
+futures-util = { version = "0.3", default-features = false }
+# The tray's Wayland activation token (`core/tray_linux.rs`): the app answers
+# the panel's ProvideXdgActivationToken on GIO's own session connection, where
+# libayatana-appindicator exports the item. gio 0.18 is already in the tree
+# through Tauri's GTK.
+gio = { version = "0.18", optional = true }
+
+# Desktop-only plugins (PHASE6-PLAN §2.9): Android runs one activity in one
+# process (`singleTask`) instead of the single-instance check.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = { version = "2", optional = true }
+
+# The Android app (PHASE6-PLAN §2.7). Android has no system OpenSSL for
+# native-tls, which only the Studium route uses (`crates/sources` `studium`):
+# build OpenSSL from source with the NDK. Later Android tasks add their own
+# lines here.
+[target.'cfg(target_os = "android")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+# The credential store (PHASE6-PLAN §2.5, `credential_store_android.rs`): the
+# sync token, the AI 도우미's keys and the eClass login in the app's
+# SharedPreferences, encrypted under a key AndroidKeyStore never exports.
+keyring-core = "1"
+android-native-keyring-store = "1"
+# Backups publish with renameat2 when SELinux refuses a hard link, and free
+# space comes from statvfs (`backup/publish_android.rs`, `hardware_android.rs`).
+libc = "0.2"
+# OS notifications (PHASE6-PLAN §2.4, `proactive/notifier_android.rs`): the
+# official plugin's Kotlin half (scheduling with AlarmManager, the pending
+# list, restore after a reboot, taps), driven from Rust; its JavaScript API is
+# not granted. jni and ndk-context ask AlarmManager whether exact alarms are
+# allowed (both already in the lock file through tao and the keyring store).
+tauri-plugin-notification = { version = "2.8", optional = true }
+jni = "0.21"
+ndk-context = "0.1"
 
 [dev-dependencies]
+# The Android file operations' tests on the Linux host (`publish_android.rs`,
+# `hardware_android.rs`).
+libc = "0.2"
+# The spend-ledger contract (`testing::check_spend_ledger`) and the virtual timer.
+ohmydate-llm = { path = "../crates/planner/llm", features = ["testing"] }
+# Device sync's rounds against the real server in one process
+# (device_sync/simulation.rs): its store and the handler of every route.
+rhythm-sync-server = { path = "../crates/sync-server" }
+axum = { version = "0.8.9", default-features = false }
+# A fake RSA key made in the test for the fake OpenAI's ID tokens
+# (`assistant/chatgpt/testing.rs`), as the sync server's push tests make one.
+num-bigint = "0.4"
 minisign-verify = "=0.3.0"
 tempfile = "3"
 http = "1"

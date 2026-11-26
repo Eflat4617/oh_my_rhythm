@@ -16,8 +16,16 @@ if (process.platform === 'win32') {
   desktop();
   process.exit(0);
 }
+// Linux x86_64 runs the development app and builds the personal-install .deb
+// (docs/LINUX.md, DECISIONS D81, D82), with the pinned llama.cpp CPU build
+// staged as on the other desktops.
+if (process.platform === 'linux' && process.arch === 'x64') {
+  const { desktop } = await import('./desktop-linux.mjs');
+  desktop(process.argv.slice(2));
+  process.exit(0);
+}
 if (process.platform !== 'darwin') {
-  throw new Error('Rhythm desktop builds support macOS and Windows 11 x64.');
+  throw new Error('Rhythm desktop builds support macOS, Windows 11 x64 and Linux x86_64.');
 }
 
 const mode = process.argv[2] ?? 'dev';

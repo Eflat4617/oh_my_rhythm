@@ -1,6 +1,9 @@
 //! Courses and deadlines of the Cybercampus connector. Notices are ordinary
-//! archive documents; these rows mirror what eClass currently shows and are
-//! replaced per course on every successful sync.
+//! archive documents; these rows mirror what eClass currently shows. Every
+//! successful sync brings them in line with it, writing only the rows that
+//! changed: both tables are device sync records (docs/SYNC.md "Rhythm's
+//! records"), so a sync that finds nothing new leaves nothing to push
+//! (DECISIONS D69).
 use super::Store;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -10,6 +13,17 @@ use std::collections::HashMap;
 pub struct CourseInput {
     pub key: String,
     pub name: String,
+    pub meeting: Option<CourseMeeting>,
+}
+/// A course's weekly meeting as its eClass course card states it (schema 52):
+/// what the 학기 timetable can start a row with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CourseMeeting {
+    /// ISO weekdays (1 Monday … 7 Sunday), ascending and distinct.
+    pub weekdays: Vec<u8>,
+    /// `HH:MM` in Korean wall-clock time, the start before the end.
+    pub start: String,
+    pub end: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskInput {
@@ -48,6 +62,8 @@ pub struct CybercampusCourse {
     pub name: String,
     pub year: i32,
     pub term: String,
+    /// `None` when the card stated no time or one in another form.
+    pub meeting: Option<CourseMeeting>,
 }
 
 fn short(value: &str, max: usize) -> bool {
@@ -55,6 +71,37 @@ fn short(value: &str, max: usize) -> bool {
 }
 fn optional(value: &Option<String>) -> bool {
     value.as_ref().is_none_or(|value| value.len() <= 64)
+}
+fn wall_clock(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 5
+        && bytes[2] == b':'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 2 || byte.is_ascii_digit())
+        && (bytes[0] - b'0') * 10 + (bytes[1] - b'0') < 24
+        && bytes[3] < b'6'
+}
+fn meeting_valid(meeting: &CourseMeeting) -> bool {
+    !meeting.weekdays.is_empty()
+        && meeting.weekdays.iter().all(|day| (1..=7).contains(day))
+        && meeting.weekdays.windows(2).all(|pair| pair[0] < pair[1])
+        && wall_clock(&meeting.start)
+        && wall_clock(&meeting.end)
+        && meeting.start < meeting.end
+}
+/// The stored meeting: all three columns or none (the schema's CHECK).
+fn stored_meeting(
+    weekdays: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+) -> Option<CourseMeeting> {
+    Some(CourseMeeting {
+        weekdays: weekdays?.bytes().map(|digit| digit - b'0').collect(),
+        start: start?,
+        end: end?,
+    })
 }
 fn identifier(value: &str) -> bool {
     !value.is_empty()
@@ -66,7 +113,9 @@ fn identifier(value: &str) -> bool {
 
 impl Store {
     /// Makes `courses` the course list of the synced term. Courses that are no
-    /// longer listed lose their deadlines; their archived notices stay.
+    /// longer listed lose their deadlines; their archived notices stay. A
+    /// course whose name, term and meeting are as stored is not written, so
+    /// its `synced_at` is when a sync last changed it.
     pub(crate) fn cybercampus_set_courses(
         &self,
         year: i32,
@@ -75,9 +124,11 @@ impl Store {
     ) -> Result<(), String> {
         if courses.len() > 64
             || !identifier(term)
-            || courses
-                .iter()
-                .any(|course| !identifier(&course.key) || !short(&course.name, 512))
+            || courses.iter().any(|course| {
+                !identifier(&course.key)
+                    || !short(&course.name, 512)
+                    || course.meeting.as_ref().is_some_and(|m| !meeting_valid(m))
+            })
         {
             return Err("사이버캠퍼스 강좌 목록을 확인해 주세요.".into());
         }
@@ -111,12 +162,33 @@ impl Store {
                 .map_err(|e| e.to_string())?;
         }
         for course in courses {
+            let meeting = course.meeting.as_ref();
             transaction
                 .execute(
-                    "INSERT INTO cybercampus_courses(course_key,name,year,term) VALUES(?1,?2,?3,?4)
+                    "INSERT INTO cybercampus_courses(course_key,name,year,term,weekdays,start_local,end_local)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7)
                      ON CONFLICT(course_key) DO UPDATE SET name=excluded.name,year=excluded.year,
-                       term=excluded.term,synced_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
-                    params![course.key, course.name.trim(), year, term],
+                       term=excluded.term,weekdays=excluded.weekdays,start_local=excluded.start_local,
+                       end_local=excluded.end_local,synced_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                     WHERE cybercampus_courses.name IS NOT excluded.name
+                       OR cybercampus_courses.year IS NOT excluded.year
+                       OR cybercampus_courses.term IS NOT excluded.term
+                       OR cybercampus_courses.weekdays IS NOT excluded.weekdays
+                       OR cybercampus_courses.start_local IS NOT excluded.start_local
+                       OR cybercampus_courses.end_local IS NOT excluded.end_local",
+                    params![
+                        course.key,
+                        course.name.trim(),
+                        year,
+                        term,
+                        meeting.map(|m| m
+                            .weekdays
+                            .iter()
+                            .map(|day| char::from(b'0' + day))
+                            .collect::<String>()),
+                        meeting.map(|m| m.start.as_str()),
+                        meeting.map(|m| m.end.as_str()),
+                    ],
                 )
                 .map_err(|e| e.to_string())?;
         }
@@ -125,7 +197,10 @@ impl Store {
     pub(crate) fn cybercampus_courses(&self) -> Result<Vec<CybercampusCourse>, String> {
         let mut statement = self
             .connection
-            .prepare("SELECT course_key,name,year,term FROM cybercampus_courses ORDER BY name,course_key")
+            .prepare(
+                "SELECT course_key,name,year,term,weekdays,start_local,end_local
+                 FROM cybercampus_courses ORDER BY name,course_key",
+            )
             .map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([], |row| {
@@ -134,6 +209,7 @@ impl Store {
                     name: row.get(1)?,
                     year: row.get(2)?,
                     term: row.get(3)?,
+                    meeting: stored_meeting(row.get(4)?, row.get(5)?, row.get(6)?),
                 })
             })
             .map_err(|e| e.to_string())?
@@ -141,7 +217,10 @@ impl Store {
             .map_err(|e| e.to_string());
         rows
     }
-    /// Replaces one course's deadlines with the current eClass state.
+    /// Makes one course's deadlines the current eClass state: items no
+    /// longer listed go, new ones come, and an item is rewritten (with a new
+    /// `updated_at`) only when something about it changed. An item listed
+    /// twice is the later listing, as it always was.
     pub(crate) fn cybercampus_replace_tasks(
         &self,
         course_key: &str,
@@ -182,35 +261,81 @@ impl Store {
         if known.is_none() {
             return Err("등록되지 않은 사이버캠퍼스 강좌입니다.".into());
         }
-        transaction
-            .execute(
-                "DELETE FROM cybercampus_tasks WHERE course_key=?1",
-                [course_key],
+        // The later listing of an item wins, in the place of its first.
+        let mut listed: Vec<&TaskInput> = Vec::with_capacity(tasks.len());
+        let mut places: HashMap<(&str, &str), usize> = HashMap::with_capacity(tasks.len());
+        for task in tasks {
+            match places.entry((task.category.as_str(), task.item_id.as_str())) {
+                std::collections::hash_map::Entry::Occupied(place) => listed[*place.get()] = task,
+                std::collections::hash_map::Entry::Vacant(place) => {
+                    place.insert(listed.len());
+                    listed.push(task);
+                }
+            }
+        }
+        let stored: Vec<(String, String)> = {
+            let mut statement = transaction
+                .prepare("SELECT category,item_id FROM cybercampus_tasks WHERE course_key=?1")
+                .map_err(|e| e.to_string())?;
+            let rows = statement
+                .query_map([course_key], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        let mut remove = transaction
+            .prepare(
+                "DELETE FROM cybercampus_tasks WHERE course_key=?1 AND category=?2 AND item_id=?3",
             )
             .map_err(|e| e.to_string())?;
-        for task in tasks {
-            transaction
-                .execute(
-                    "INSERT OR REPLACE INTO cybercampus_tasks(course_key,category,item_id,label,title,week,
+        for (category, item_id) in stored {
+            if !places.contains_key(&(category.as_str(), item_id.as_str())) {
+                remove
+                    .execute(params![course_key, category, item_id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let mut write = transaction
+            .prepare(
+                "INSERT INTO cybercampus_tasks(course_key,category,item_id,label,title,week,
                        opens_at,due_at,late_due_at,status,submitted_at,pending)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-                    params![
-                        course_key,
-                        task.category,
-                        task.item_id,
-                        task.label,
-                        task.title.trim(),
-                        task.week,
-                        task.opens_at,
-                        task.due_at,
-                        task.late_due_at,
-                        task.status,
-                        task.submitted_at,
-                        task.pending
-                    ],
-                )
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                     ON CONFLICT(course_key,category,item_id) DO UPDATE SET label=excluded.label,
+                       title=excluded.title,week=excluded.week,opens_at=excluded.opens_at,
+                       due_at=excluded.due_at,late_due_at=excluded.late_due_at,status=excluded.status,
+                       submitted_at=excluded.submitted_at,pending=excluded.pending,
+                       updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                     WHERE cybercampus_tasks.label IS NOT excluded.label
+                       OR cybercampus_tasks.title IS NOT excluded.title
+                       OR cybercampus_tasks.week IS NOT excluded.week
+                       OR cybercampus_tasks.opens_at IS NOT excluded.opens_at
+                       OR cybercampus_tasks.due_at IS NOT excluded.due_at
+                       OR cybercampus_tasks.late_due_at IS NOT excluded.late_due_at
+                       OR cybercampus_tasks.status IS NOT excluded.status
+                       OR cybercampus_tasks.submitted_at IS NOT excluded.submitted_at
+                       OR cybercampus_tasks.pending IS NOT excluded.pending",
+            )
+            .map_err(|e| e.to_string())?;
+        for task in listed {
+            write
+                .execute(params![
+                    course_key,
+                    task.category,
+                    task.item_id,
+                    task.label,
+                    task.title.trim(),
+                    task.week,
+                    task.opens_at,
+                    task.due_at,
+                    task.late_due_at,
+                    task.status,
+                    task.submitted_at,
+                    task.pending
+                ])
                 .map_err(|e| e.to_string())?;
         }
+        drop((remove, write));
         transaction.commit().map_err(|e| e.to_string())
     }
     /// Stored rows of one course, so a sync can skip pages it already read.
@@ -248,6 +373,61 @@ impl Store {
             .into_iter()
             .map(|task| ((task.category.clone(), task.item_id.clone()), task))
             .collect())
+    }
+    /// The newest archived notice of a course with exactly this title, outside
+    /// 휴지통: where a notification of it leads (`archive::cybercampus::reads`).
+    pub(crate) fn cybercampus_notice_named(
+        &self,
+        course_key: &str,
+        title: &str,
+    ) -> Result<Option<i64>, String> {
+        let prefix = format!("{course_key}-");
+        self.connection
+            .query_row(
+                &format!(
+                    "SELECT d.id FROM documents d
+                     WHERE d.source_id=?1 AND substr(d.external_id,1,?2)=?3 AND d.title=?4
+                       AND {}
+                     ORDER BY d.published_at DESC, d.id DESC LIMIT 1",
+                    super::trash::NOT_TRASHED
+                ),
+                params![
+                    crate::archive::cybercampus::SOURCE_ID,
+                    prefix.chars().count() as i64,
+                    prefix,
+                    title
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+    /// The downloaded file of an archived course notice (outside 휴지통)
+    /// whose SHA-256 is `sha256`: its path below the data folder and its
+    /// type. What a server's core answers `GET /v1/files/<sha256>` with
+    /// (`headless`); a file of any other source is none.
+    #[cfg_attr(
+        not(feature = "headless"),
+        allow(dead_code, reason = "only a server's core serves files")
+    )]
+    pub(crate) fn cybercampus_file(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        self.connection
+            .query_row(
+                &format!(
+                    "SELECT r.local_path, r.mime FROM resources r JOIN documents d ON d.id=r.document_id
+                     WHERE d.source_id=?1 AND r.sha256=?2 AND r.status='downloaded'
+                       AND r.local_path IS NOT NULL AND {}
+                     ORDER BY r.id LIMIT 1",
+                    super::trash::NOT_TRASHED
+                ),
+                params![crate::archive::cybercampus::SOURCE_ID, sha256],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
     }
     /// Whether the calendar shows eClass deadlines: stored tasks outlive the
     /// subscription, so the connector must be on and subscribed, as in the UI.
@@ -302,12 +482,18 @@ impl Store {
 }
 
 #[cfg(test)]
+mod course_times_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::{
-        UNDO_ALERTS, UNDO_AUTO_TRASH, UNDO_BODY_HASH, UNDO_CLOCK, UNDO_DATES, UNDO_FAVORITES,
-        UNDO_FEED, UNDO_FEED_SYNC, UNDO_GROUPS, UNDO_KNOWN_BOARDS, UNDO_MINI_GEOMETRY,
-        UNDO_PREVIOUS_MANIFEST, UNDO_REMINDERS, UNDO_STUDIUM, UNDO_TODOS, UNDO_TRASH,
+        UNDO_AI_JOBS, UNDO_ALERTS, UNDO_ASSISTANT, UNDO_AUTO_TRASH, UNDO_BLOCK_REMINDERS,
+        UNDO_BODY_HASH, UNDO_CAFETERIA, UNDO_CAMPUS, UNDO_CLOCK, UNDO_DATES, UNDO_DEVICE_SYNC,
+        UNDO_FAVORITES, UNDO_FEED, UNDO_FEED_SYNC, UNDO_GROUPS, UNDO_KNOWN_BOARDS,
+        UNDO_MINI_GEOMETRY, UNDO_NOTICE_REQUIREMENTS, UNDO_OVERLOAD_ALERTS, UNDO_PREVIOUS_MANIFEST,
+        UNDO_PROVIDER, UNDO_REASONING_EFFORT, UNDO_REMINDERS, UNDO_REPLAN_ALERTS, UNDO_SEMESTER,
+        UNDO_SERVER_FEED, UNDO_SERVER_SETTINGS, UNDO_STUDIUM, UNDO_STUDIUM_FOCUS, UNDO_TODOS,
+        UNDO_TODO_TASKS, UNDO_TRASH,
     };
     use rusqlite::Connection;
 
@@ -325,6 +511,7 @@ mod tests {
         CourseInput {
             key: key.into(),
             name: name.into(),
+            meeting: None,
         }
     }
 
@@ -334,12 +521,17 @@ mod tests {
         let path = directory.path().join("db");
         {
             let mut connection = Connection::open(&path).unwrap();
-            super::super::migrate(&mut connection, 0).unwrap();
+            super::super::migrate(
+                &mut connection,
+                0,
+                &super::super::planner::PlannerPorts::system(),
+            )
+            .unwrap();
             connection
                 .execute_batch(
                     &format!("DROP TABLE cybercampus_tasks; DROP TABLE cybercampus_courses;
                      ALTER TABLE settings DROP COLUMN onboarding_completed;
-                     {UNDO_GROUPS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
+                     {UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_GROUPS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODOS}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS}{UNDO_FAVORITES}{UNDO_STUDIUM}{UNDO_CLOCK}{UNDO_TRASH}{UNDO_AUTO_TRASH}
                      PRAGMA user_version=17;"),
                 )
                 .unwrap();

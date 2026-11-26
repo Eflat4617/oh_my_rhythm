@@ -113,4 +113,6 @@ pub struct Snapshot {
     pub favorites: std::collections::BTreeMap<String, Vec<u32>>,
     pub alert_rules: std::collections::BTreeMap<String, AlertRule>,
     pub alert_error: Option<String>,
+    /// The saved "집중과 함께 쓰기" choice (schema 48, DECISIONS D41).
+    pub focus: bool,
 }

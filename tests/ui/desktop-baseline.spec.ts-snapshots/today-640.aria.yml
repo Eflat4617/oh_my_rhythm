@@ -1,0 +1,106 @@
+- link "본문으로 건너뛰기":
+  - /url: "#main"
+- complementary "주 메뉴":
+  - navigation "기본 탐색":
+    - list:
+      - listitem:
+        - button "오늘"
+      - listitem:
+        - button "할 일": 할 일 오늘까지 할 일 1개
+      - listitem:
+        - button "노트"
+      - listitem:
+        - button "받은 소식": 받은 소식 읽지 않은 공지 3개
+      - listitem:
+        - button "탐색": 탐색 보관된 공지 3개
+      - listitem:
+        - button "보관함"
+      - listitem:
+        - button "기회"
+      - listitem:
+        - button "과제·마감"
+      - listitem:
+        - button "캘린더"
+      - listitem:
+        - button "휴지통"
+    - list "서강대학교 공지":
+      - listitem:
+        - button "소프트웨어융합대학 소식": 소식 읽지 않은 공지 3개
+    - list "사이버캠퍼스":
+      - listitem
+    - button "일시정지 · 발표 자료 만들기"
+    - status
+    - button "설정"
+- main:
+  - heading "오늘" [level=1]
+  - paragraph: /\d+월 \d+일 화요일 · 읽지 않은 공지 3/
+  - status
+  - status
+  - region "오늘의 추천":
+    - heading "나를 위한 소식" [level=2]
+    - text: 관심 설정과 저장·피드백을 반영한 추천 카드를 오른쪽으로 끌면 관심 있음, 왼쪽은 관심 없음
+    - list:
+      - listitem:
+        - button /한국어 공지 \d+ 읽지 않음 소프트웨어융합대학 소식 \d+월 \d+일/:
+          - strong: /한국어 공지 \d+/
+          - text: ""
+          - time: /\d+월 \d+일/
+        - paragraph: 컴퓨터 Computer 장학금 경제 공지 본문
+        - group /한국어 공지 \d+ 추천 피드백/:
+          - button "관심 있어요"
+          - button "관심 없어요"
+      - listitem:
+        - button /한국어 공지 \d+ 읽지 않음 소프트웨어융합대학 소식 \d+월 \d+일/:
+          - strong: /한국어 공지 \d+/
+          - text: ""
+          - time: /\d+월 \d+일/
+        - paragraph: 컴퓨터 Computer 장학금 경제 공지 본문
+        - group /한국어 공지 \d+ 추천 피드백/:
+          - button "관심 있어요"
+          - button "관심 없어요"
+      - listitem:
+        - button /한국어 공지 \d+ 읽지 않음 소프트웨어융합대학 소식 \d+월 \d+일/:
+          - strong: /한국어 공지 \d+/
+          - text: ""
+          - time: /\d+월 \d+일/
+        - paragraph: 컴퓨터 Computer 장학금 경제 공지 본문
+        - group /한국어 공지 \d+ 추천 피드백/:
+          - button "관심 있어요"
+          - button "관심 없어요"
+  - complementary "앞으로 7일":
+    - region "오늘의 블록":
+      - heading "오늘의 블록" [level=2]
+      - paragraph: 오늘 잡힌 블록이 없습니다
+      - button "계획 세우기"
+    - heading "앞으로 7일" [level=2]
+    - text: /\d+월 \d+일 – \d+일/
+    - list:
+      - listitem:
+        - text: /오늘 \d+ 화요일/
+        - list:
+          - listitem: 일정 없음
+      - listitem:
+        - text: /수 \d+/
+        - list:
+          - listitem: 일정 없음
+      - listitem:
+        - text: /목 \d+/
+        - list:
+          - listitem: 일정 없음
+      - listitem:
+        - text: /금 \d+/
+        - list:
+          - listitem: 일정 없음
+      - listitem:
+        - text: /토 \d+/
+        - list:
+          - listitem: 일정 없음
+      - listitem:
+        - text: /일 \d+/
+        - list:
+          - listitem: 일정 없음
+      - listitem:
+        - text: /월 \d+/
+        - list:
+          - listitem: 일정 없음
+    - paragraph: 오늘 게시된 공지, 캘린더에 직접 만든 할 일과 저장한 공지의 본문에서 찾은 날짜입니다. 찾은 날짜는 틀릴 수 있으니 원문에서 확인하세요.

@@ -115,6 +115,36 @@ async fn saving_favorites_during_a_check_preserves_its_generation_without_anothe
     h.stop().await;
 }
 
+#[tokio::test]
+async fn saving_focus_starts_no_check_and_keeps_a_running_one() {
+    let h = Harness::new();
+    {
+        let store = h.store.lock().unwrap();
+        let saved = save_focus_with_store(&h.controller, &store, true).unwrap();
+        assert!(saved.focus);
+        assert_eq!(saved.job_id, None, "idle and still idle");
+        assert!(!saved.running);
+    }
+    let transport = BlockedTransport::new();
+    let started = h.start(transport.clone()).await.unwrap();
+    assert!(started.focus);
+    transport.entered().await;
+    {
+        let store = h.store.lock().unwrap();
+        let saved = save_focus_with_store(&h.controller, &store, false).unwrap();
+        assert!(!saved.focus);
+        assert_eq!(saved.job_id, started.job_id);
+        assert!(saved.running);
+        // Turning the extension off refuses the change.
+        store.set_enabled(STUDIUM, false).unwrap();
+        assert!(save_focus_with_store(&h.controller, &store, true).is_err());
+        store.set_enabled(STUDIUM, true).unwrap();
+        assert!(!snapshot_with_store(&h.controller, &store).unwrap().focus);
+    }
+    assert_eq!(transport.requests(), 1, "only the check the user started");
+    h.stop().await;
+}
+
 impl Harness {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();

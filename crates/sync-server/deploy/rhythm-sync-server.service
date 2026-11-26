@@ -1,0 +1,59 @@
+# Rhythm's device sync server as a systemd service (docs/SYNC.md, "Setting
+# up a server"). Install it as /etc/systemd/system/rhythm-sync-server.service
+# after creating the user and the data directory the guide describes.
+#
+# The server listens on 127.0.0.1:7820 only and speaks plain HTTP; publish it
+# inside the tailnet with `tailscale serve`, never on the public internet.
+# It makes a daily backup in /var/lib/rhythm-sync/backups (the newest 14 are
+# kept). Stop it before `rhythm-sync-server restore`.
+
+[Unit]
+Description=Rhythm device sync server
+After=network.target
+
+[Service]
+Type=exec
+User=rhythm-sync
+Group=rhythm-sync
+Environment=RHYTHM_SYNC_DATA_DIR=/var/lib/rhythm-sync
+ExecStart=/usr/local/bin/rhythm-sync-server serve --listen 127.0.0.1:7820
+# SIGTERM lets requests in flight finish for up to ten seconds.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+# 2: a usage error (such as a --listen address off loopback); 3: another
+# server holds the data directory. Restarting fixes neither.
+RestartPreventExitStatus=2 3
+
+# The data directory: created by systemd if missing, owned by the service user.
+StateDirectory=rhythm-sync
+StateDirectoryMode=0700
+UMask=0077
+
+# The server needs loopback sockets and its data directory, nothing else.
+IPAddressAllow=localhost
+IPAddressDeny=any
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

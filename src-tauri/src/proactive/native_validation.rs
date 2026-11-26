@@ -94,7 +94,7 @@ fn prepare_one_native_notification_revision() {
     let supplied = PathBuf::from(env::var_os("RHYTHM_NATIVE_TEST_DATA").expect("set test path"));
     assert!(supplied.is_absolute(), "test path must be absolute");
     let expected = PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
-        .join("io.github.hiyabye.rhythm");
+        .join("io.github.eflat4617.ohmyrhythm");
     let root = supplied
         .canonicalize()
         .expect("test profile must already exist");

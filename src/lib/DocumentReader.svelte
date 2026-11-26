@@ -5,14 +5,19 @@
   import { archiveDate, archiveError, archiveSize, noticeDateMark, noticeDateSpan, noticeDateTodo, resourceStatus } from './archive-format';
   import { clock } from './clock.svelte';
   import { confirmAction } from './confirm';
+  import { nextNoticeDeadline, noticeOwnPlan, noticePlan, type PlanRequest } from './planner';
   import Icon from './Icon.svelte';
   import { fly } from './motion';
+  import { isAndroid } from './platform';
+  import { backLayer } from './back';
+  import { saveResource, viewResource } from './phone-files';
 
   // `enabledSources` lists the sources whose extension is on: only those may download more files.
-  // `oncalendar` is set only while the calendar extension is on.
-  let { id, initialRevisionId = null, enabledSources, ai, onclose, onchange, onopen, oncalendar }: {
+  // `oncalendar` is set only while the calendar extension is on, `onplan` (계획 세우기) while the planner is.
+  let { id, initialRevisionId = null, enabledSources, ai, onclose, onchange, onopen, oncalendar, onplan }: {
     id: number; initialRevisionId?: number | null; enabledSources: string[]; ai: boolean; onclose: () => void; onchange: () => void; onopen: (id: number) => void;
     oncalendar?: (prefill: TodoPrefill) => void;
+    onplan?: (request: PlanRequest) => void;
   } = $props();
   let detail = $state<DocumentDetail | null>(null);
   let enabled = $derived(detail !== null && enabledSources.includes(detail.item.source_id));
@@ -47,6 +52,14 @@
   let feedbackWriteGeneration = 0;
   let busyGeneration = 0;
   let pendingFeedbackDocumentId: number | null = null;
+  // On the phone (PHASE6-PLAN §2.1, §2.6) the reader is a layer over the list that the back button
+  // closes, and an attachment opens in an app the person picks or is saved where they pick, through
+  // Android's document picker (DECISIONS D73); one the backend will not open (an installer or a
+  // format that runs) keeps only 저장. The desktop reveals the file in its folder as before.
+  const phone = isAndroid;
+  let refused = $state<Record<number, string>>({});
+  let fileNotes = $state<Record<number, { text: string; alert: boolean }>>({});
+  let fileBusy = $state(false);
 
   onMount(() => {
     void load(initialRevisionId, true);
@@ -60,6 +73,7 @@
       if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)) onclose();
     };
     window.addEventListener('keydown', key);
+    const unlayer = phone ? backLayer(onclose) : null;
     let polling = false;
     const timer = window.setInterval(() => {
       // One status read at a time, so a slow answer cannot trigger the reload twice.
@@ -84,6 +98,7 @@
       busyGeneration++;
       pendingFeedbackDocumentId = null;
       window.removeEventListener('keydown', key);
+      unlayer?.();
       window.clearInterval(timer);
     };
   });
@@ -399,6 +414,33 @@
     } catch (reason) { error = archiveError(reason); }
   }
 
+  async function view(resourceId: number) {
+    if (fileBusy) return;
+    fileBusy = true;
+    fileNotes = { ...fileNotes, [resourceId]: { text: '', alert: false } };
+    try {
+      await viewResource(resourceId);
+    } catch (reason) {
+      const message = archiveError(reason);
+      // An installer or a format that runs is refused for good; anything else can be tried again.
+      if (/설치 파일이나 실행되는 형식/.test(message)) refused = { ...refused, [resourceId]: message };
+      else fileNotes = { ...fileNotes, [resourceId]: { text: message, alert: true } };
+    } finally { if (!disposed) fileBusy = false; }
+  }
+
+  async function keep(resourceId: number) {
+    if (fileBusy) return;
+    fileBusy = true;
+    fileNotes = { ...fileNotes, [resourceId]: { text: '', alert: false } };
+    try {
+      const saved = await saveResource(resourceId);
+      fileNotes = { ...fileNotes, [resourceId]: { alert: false, text: saved.saved
+        ? `${saved.name ? `‘${saved.name}’ 파일로 ` : ''}저장했습니다.` : '저장할 곳을 고르지 않아 저장하지 않았습니다.' } };
+    } catch (reason) {
+      fileNotes = { ...fileNotes, [resourceId]: { text: archiveError(reason), alert: true } };
+    } finally { if (!disposed) fileBusy = false; }
+  }
+
   async function reveal(resourceId: number) {
     try {
       await invoke('archive_reveal_resource', { id: resourceId });
@@ -412,7 +454,8 @@
 </script>
 
 <section class="archive-reader" aria-label="보관된 공지 읽기" aria-busy={loading} in:fly={{ y: 4 }}>
-  <button class="text-button reader-back" onclick={onclose}>← 목록으로 돌아가기 <span class="muted">Esc</span></button>
+  {#if phone}<button class="text-button reader-back" onclick={onclose}><Icon name="back" size={20} />목록으로 돌아가기</button>
+  {:else}<button class="text-button reader-back" onclick={onclose}>← 목록으로 돌아가기 <span class="muted">Esc</span></button>{/if}
   {#if error}<p class="archive-error" role="alert">{error}</p>{/if}
   <p class="archive-feedback" role="status">{feedback}</p>
   {#if loading}<p class="loading" role="status">로컬 공지를 불러오는 중입니다…</p>{/if}
@@ -439,6 +482,8 @@
         <button class="button secondary small" disabled={busy} onclick={() => updateState('saved')}><Icon name="bookmark" size={16} />{detail.item.saved ? '저장 해제' : '보관함에 저장'}</button>
         <button class="text-button" onclick={() => external(detail!.canonical_url)}>학교 원문 열기 ↗</button>
         {#if !detail.item.trashed}<button class="text-button" disabled={busy} onclick={() => void moveToTrash(true)}><Icon name="trash" size={16} />휴지통으로 이동</button>{/if}
+        <!-- Due at the nearest deadline still ahead, as the 계획 세우기 of a date row would be. -->
+        {#if onplan && !detail.item.trashed}<button class="text-button" aria-label="이 공지로 계획 세우기" onclick={() => onplan(noticeOwnPlan(detail!.item, latest ? nextNoticeDeadline(dates, Date.now()) : null))}>계획 세우기</button>{/if}
       </div>
       <div class="reader-actions" role="group" aria-label="관심 피드백">
         <span>이 공지가 도움이 되었나요?</span>
@@ -482,13 +527,18 @@
     {#if detail.resources.length}
       <section class="reader-resources" aria-labelledby="resource-heading">
         <h3 id="resource-heading">첨부 자료 및 이미지 <span class="muted">{detail.resources.length}</span></h3>
-        <p class="footnote">저장된 파일은 폴더에서 직접 확인할 수 있습니다. 파일은 자동으로 실행되지 않습니다.</p>
-        {#if filesBusy}<p class="loading" role="status">학교 사이트에서 이미지와 첨부 파일을 내려받는 중입니다…</p>
+        <p class="footnote">{phone ? '열기는 Android에서 고른 앱으로 파일을 보여 주고, 저장은 고른 곳에 사본을 만듭니다. 설치 파일이나 실행되는 형식은 열지 않고 저장만 합니다.' : '저장된 파일은 폴더에서 직접 확인할 수 있습니다.'} 파일은 자동으로 실행되지 않습니다.</p>
+        {#if filesBusy}<p class="loading" role="status">{detail.resources.some((resource) => resource.status !== 'downloaded' && resource.sha256) ? '서버에서 이미지와 첨부 파일을 받는 중입니다…' : '학교 사이트에서 이미지와 첨부 파일을 내려받는 중입니다…'}</p>
         {:else if filesError}<p class="archive-error" role="alert">자료를 내려받지 못했습니다. {filesError}</p>{/if}
         {#each detail.resources as resource (resource.id)}
           <div class="resource-row">
-            <div><strong>{resource.filename || (resource.kind === 'image' ? '본문 이미지' : '첨부 파일')}</strong><p>{localResourceErrors[resource.id] ? '로컬 자료 확인 필요' : resourceStatus(resource.status)} · {archiveSize(resource.bytes)}{#if resource.mime} · {resource.mime}{/if}</p>{#if localResourceErrors[resource.id]}<p class="archive-error" role="alert">{localResourceErrors[resource.id]}</p>{:else if resource.error}<p class="archive-error">{resource.error}</p>{/if}{#if resource.sha256}<details><summary>무결성 정보</summary><code>SHA-256 {resource.sha256}</code></details>{/if}</div>
-            {#if resource.status === 'downloaded'}<button class="text-button" onclick={() => reveal(resource.id)}>{localResourceErrors[resource.id] ? '로컬 파일 다시 확인' : '저장 폴더에서 보기'}</button>{/if}
+            <div><strong>{resource.filename || (resource.kind === 'image' ? '본문 이미지' : '첨부 파일')}</strong><p>{localResourceErrors[resource.id] ? '로컬 자료 확인 필요' : resourceStatus(resource.status)} · {archiveSize(resource.bytes)}{#if resource.mime} · {resource.mime}{/if}</p>{#if localResourceErrors[resource.id]}<p class="archive-error" role="alert">{localResourceErrors[resource.id]}</p>{:else if resource.error}<p class="archive-error">{resource.error}</p>{/if}{#if resource.sha256}<details><summary>무결성 정보</summary><code>SHA-256 {resource.sha256}</code></details>{/if}{#if phone && refused[resource.id]}<p class="archive-error" role="alert">{refused[resource.id]}</p>{/if}{#if phone && fileNotes[resource.id]?.text}<p class={fileNotes[resource.id].alert ? 'archive-error' : 'archive-feedback'} role={fileNotes[resource.id].alert ? 'alert' : 'status'}>{fileNotes[resource.id].text}</p>{/if}</div>
+            {#if resource.status === 'downloaded' && phone}
+              <span class="resource-actions">
+                {#if !refused[resource.id]}<button class="text-button" disabled={fileBusy} aria-label={`${resource.filename || '첨부 자료'} 열기`} onclick={() => void view(resource.id)}>열기</button>{/if}
+                <button class="text-button" disabled={fileBusy} aria-label={`${resource.filename || '첨부 자료'} 저장`} onclick={() => void keep(resource.id)}>저장</button>
+              </span>
+            {:else if resource.status === 'downloaded'}<button class="text-button" onclick={() => reveal(resource.id)}>{localResourceErrors[resource.id] ? '로컬 파일 다시 확인' : '저장 폴더에서 보기'}</button>{/if}
             <button class="text-button" disabled={!enabled || resourceBusy || filesBusy} aria-label={`${resource.filename || '첨부 자료'} 다시 내려받기`} onclick={() => retry(resource.id)}>{resourceBusy ? '자료 다운로드 중…' : '다시 내려받기'}</button>
           </div>
         {/each}
@@ -503,6 +553,7 @@
           <div class="resource-row">
             <div><strong><span class="ai-mark notice-mark">{noticeDateMark(date, clock.format)}</span> {date.label || date.title}</strong><p>{date.end_day ? noticeDateSpan(date, clock.format) : archiveDate(date.day)}</p></div>
             {#if oncalendar}<button class="text-button" aria-label={`${date.label || date.title} 할 일로 추가`} onclick={() => oncalendar(noticeDateTodo(date))}>할 일로 추가</button>{/if}
+            {#if onplan}<button class="text-button" aria-label={`${date.label || date.title} 계획 세우기`} onclick={() => onplan(noticePlan(detail!.item, date))}>계획 세우기</button>{/if}
           </div>
         {/each}
       </section>
@@ -522,3 +573,38 @@
     <footer class="reader-archive-meta"><span>처음 수집: {archiveDate(detail.item.collected_at, clock.format)}</span><span>이 버전 보관: {archiveDate(detail.revisions.find((revision) => revision.id === detail?.revision_id)?.collected_at ?? null, clock.format)}</span></footer>
   {/if}
 </section>
+
+<style>
+  /* The phone (PHASE6-PLAN §2.1–2.2): the way back stays at the top while the notice scrolls, text two
+     steps up and every control a thumb's size. A wide table scrolls sideways inside the body. */
+  :global(:root[data-form=phone]) .reader-back { position: sticky; top: var(--safe-top); z-index: 2; display: flex; align-items: center; gap: 4px; width: calc(100% + 2 * var(--gutter)); min-height: 48px; margin: -8px calc(-1 * var(--gutter)) 4px; padding: 0 var(--gutter); background: var(--bg); border-bottom: 1px solid var(--line); }
+  :global(:root[data-form=phone]) .reader-header { margin: 8px 0 22px; padding-bottom: 20px; }
+  :global(:root[data-form=phone]) .reader-header h2 { font-size: 22px; letter-spacing: -.03em; line-height: 1.5; }
+  :global(:root[data-form=phone]) .reader-header .section-kicker { font-size: 13px; }
+  :global(:root[data-form=phone]) .notice-meta { font-size: 13px; gap: 2px 10px; }
+  :global(:root[data-form=phone]) .ai-tag { font-size: 13px; }
+  :global(:root[data-form=phone]) .reader-actions { gap: 8px; margin: 18px 0 14px; font-size: 15px; }
+  :global(:root[data-form=phone]) .reader-actions :is(.button, .text-button) { min-height: 44px; }
+  :global(:root[data-form=phone]) .reader-actions .text-button { display: inline-flex; align-items: center; gap: 4px; min-width: 44px; padding-inline: 4px; }
+  :global(:root[data-form=phone]) .reader-trash { font-size: 14px; }
+  :global(:root[data-form=phone]) .reader-trash .button { min-height: 44px; }
+  :global(:root[data-form=phone]) .archive-local-status { font-size: 13px; line-height: 1.7; }
+  /* A cell keeps its Korean words whole and a readable width; the table scrolls inside the body. */
+  :global(:root[data-form=phone]) .reader-body :global(:is(td, th)) { min-width: 7em; word-break: keep-all; overflow-wrap: break-word; }
+  :global(:root[data-form=phone]) .revision-label { font-size: 13px; }
+  :global(:root[data-form=phone]) .revision-label select { min-height: 44px; font-size: 15px; }
+  :global(:root[data-form=phone]) .reader-summary :is(.button, .text-button) { min-height: 44px; }
+  :global(:root[data-form=phone]) .reader-resources { margin-top: 32px; padding-top: 20px; }
+  :global(:root[data-form=phone]) .reader-resources h3 { font-size: 17px; }
+  :global(:root[data-form=phone]) .reader-resources h3 .muted { font-size: 15px; }
+  :global(:root[data-form=phone]) .reader-resources .ai-mark { font-size: 13px; }
+  :global(:root[data-form=phone]) .reader-resources .footnote { font-size: 13px; }
+  :global(:root[data-form=phone]) .resource-row { flex-direction: column; gap: 4px; padding: 14px 0; }
+  :global(:root[data-form=phone]) .resource-row strong { font-size: 15px; }
+  :global(:root[data-form=phone]) .resource-row :is(p, details, code) { font-size: 13px; }
+  :global(:root[data-form=phone]) .resource-row summary { display: flex; align-items: center; min-height: 44px; }
+  :global(:root[data-form=phone]) .resource-row .text-button { min-width: 44px; min-height: 44px; padding-inline: 8px; }
+  :global(:root[data-form=phone]) .resource-actions .text-button:first-child { margin-left: -8px; }
+  :global(:root[data-form=phone]) .resource-actions { display: flex; flex-wrap: wrap; gap: 0 16px; }
+  :global(:root[data-form=phone]) .reader-archive-meta { font-size: 13px; }
+</style>

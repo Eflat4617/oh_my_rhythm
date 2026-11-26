@@ -33,7 +33,7 @@ pub struct CalendarNoticeDates {
     pub dates: Vec<NoticeDate>,
 }
 
-fn kind_name(kind: Kind) -> &'static str {
+pub(super) fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Deadline => "deadline",
         Kind::Start => "start",
@@ -202,6 +202,40 @@ impl Store {
             all_deadlines,
             dates,
         })
+    }
+
+    /// The notice deadlines the calendar shows (`calendar_notice_dates`'s
+    /// rule: a saved notice's, or every notice's with 모든 공지의 마감 on, outside
+    /// 휴지통) whose last day, the end of a period, falls between `from` and
+    /// `to` (at most 366 days apart), for the term overview's counts.
+    pub(crate) fn calendar_notice_deadlines(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<NoticeDate>, String> {
+        let span = day_number(from)
+            .zip(day_number(to))
+            .map(|(from, to)| to - from)
+            .filter(|span| (0..=366).contains(span));
+        if span.is_none() {
+            return Err("달력 범위를 확인해 주세요.".into());
+        }
+        let all_deadlines = self.calendar_all_deadlines()?;
+        self.connection
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM notice_dates n
+                 JOIN documents d ON d.id=n.document_id
+                 LEFT JOIN document_state u ON u.document_id=d.id
+                 WHERE n.kind='deadline' AND COALESCE(n.end_day,n.day) BETWEEN ?1 AND ?2
+                   AND {NOT_TRASHED} AND (COALESCE(u.saved,0)=1 OR ?3)
+                 ORDER BY COALESCE(n.end_day,n.day), n.document_id, n.ordinal"
+            ))
+            .and_then(|mut statement| {
+                statement
+                    .query_map(params![from, to, all_deadlines], notice_date)?
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
     }
 
     /// A notice's own dates for its reader. A notice in 휴지통 has none to add.

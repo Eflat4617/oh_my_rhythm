@@ -3,15 +3,26 @@
 //! `cybercampus` source, assignments and other deadlines go to
 //! `cybercampus_tasks`. Read-only: it never submits, posts or confirms anything,
 //! although opening a notice counts as a view on eClass, as in a browser.
+//! `reads.rs` reads more only when the person asks (lecture times, 강의자료,
+//! notifications, 강의계획서; DECISIONS U35) and stores none of it.
 pub mod client;
 pub mod credentials;
+#[cfg(test)]
+mod live_reads;
+#[cfg(test)]
+mod live_tests;
+pub mod pages;
 pub mod parser;
+pub mod reads;
+#[cfg(test)]
+mod reads_tests;
+pub(crate) mod server;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use super::model::{ArticleInput, ListingEntry, ResourceRecord, SourceInfo};
 use super::sync::{self, with_store, DownloadOutcome, SharedStore};
-use crate::storage::cybercampus::{CourseInput, TaskInput};
+use crate::storage::cybercampus::{CourseInput, CourseMeeting, TaskInput};
 use client::{Http, Session, PAGE_LIMIT};
 use credentials::Vault;
 use sha2::{Digest, Sha256};
@@ -33,12 +44,21 @@ const NOTICE_DISPLAY: u32 = 20;
 pub struct Connector {
     pub session: Session,
     pub vault: Vault,
+    /// Whether the device's Rhythm 계정 keeps the login on its server, as
+    /// last heard (`server.rs`); device sync's rounds learn it too.
+    pub server: std::sync::Arc<server::ServerLogin>,
 }
 impl Connector {
+    #[cfg(test)]
     pub fn native() -> Self {
+        Self::with_vault(Vault::native())
+    }
+    /// A connector whose login is kept in `vault`.
+    pub fn with_vault(vault: Vault) -> Self {
         Self {
             session: Session::default(),
-            vault: Vault::native(),
+            vault,
+            server: std::sync::Arc::default(),
         }
     }
     #[cfg(test)]
@@ -46,6 +66,7 @@ impl Connector {
         Self {
             session: Session::unpaced(),
             vault: Vault::memory(),
+            server: std::sync::Arc::default(),
         }
     }
 }
@@ -55,7 +76,12 @@ pub fn owns(url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| client::validate(&url).is_ok())
 }
 
-fn canonical_url() -> String {
+fn vault_holds(connector: &Connector) -> bool {
+    connector.vault.load().is_ok_and(|login| login.is_some())
+}
+/// The address every course notice keeps: eClass names no page per notice
+/// that opens without the course entered.
+pub(crate) fn canonical_url() -> String {
     format!("{}/ilos/main/main_form.acl", parser::ORIGIN)
 }
 /// The list row's title and preview, stored in `documents.modified_at`. eClass
@@ -74,6 +100,40 @@ pub struct Progress<'a> {
     pub report: &'a (dyn Fn(&str) + Sync),
 }
 
+/// The newest of the three latest terms that has courses, and its courses. A
+/// term opened early for registration can be listed before it has any.
+pub(crate) async fn current_courses<H: Http>(
+    connector: &Connector,
+    http: &H,
+    cancel: &AtomicBool,
+) -> Result<(parser::Term, Vec<parser::Course>), String> {
+    let request = |path: &'static str, form: Option<Vec<(&'static str, String)>>| async move {
+        connector
+            .session
+            .request(http, &connector.vault, path, form, PAGE_LIMIT, cancel)
+            .await
+    };
+    let terms = parser::terms(&text(
+        &request("/ilos/main/rg/regular_register_list_form.acl", None).await?,
+    )?);
+    for term in terms.iter().take(3) {
+        let page = request(
+            "/ilos/main/rg/regular_register_list.acl",
+            Some(vec![
+                ("YEAR", term.year.clone()),
+                ("TERM", term.term.clone()),
+                ("SCH_VALUE", String::new()),
+            ]),
+        )
+        .await?;
+        let courses = parser::courses(&text(&page)?);
+        if !courses.is_empty() {
+            return Ok((term.clone(), courses));
+        }
+    }
+    Err("이번 학기 사이버캠퍼스 강좌를 찾지 못했습니다.".into())
+}
+
 /// One sync of the source: current-term courses, their notices and deadlines.
 /// Each course is independent; a failed course keeps its stored rows.
 #[allow(clippy::too_many_arguments)]
@@ -87,6 +147,15 @@ pub async fn sync<H: Http>(
     progress: Progress<'_>,
     resource_bytes: &AtomicU64,
 ) -> Result<(), String> {
+    if server::fetched_by_server(connector) {
+        // The account's login is on its server: this device keeps none and
+        // fetches nothing (`server.rs`).
+        if vault_holds(connector) {
+            connector.vault.clear()?;
+            connector.session.reset().await;
+        }
+        return Err(server::ON_SERVER.into());
+    }
     let session = &connector.session;
     let vault = &connector.vault;
     let request = |path: &'static str, form: Option<Vec<(&'static str, String)>>| async move {
@@ -94,32 +163,10 @@ pub async fn sync<H: Http>(
             .request(http, vault, path, form, PAGE_LIMIT, cancel)
             .await
     };
+    // A read the person started finishes its requests first (`reads.rs`).
+    let _turn = connector.session.turn.lock().await;
     (progress.report)("사이버캠퍼스에 로그인하고 있습니다.");
-    let terms = parser::terms(&text(
-        &request("/ilos/main/rg/regular_register_list_form.acl", None).await?,
-    )?);
-    // The newest term with courses; a term opened early for registration can
-    // be listed before it has any.
-    let mut selected = None;
-    for term in terms.iter().take(3) {
-        let page = request(
-            "/ilos/main/rg/regular_register_list.acl",
-            Some(vec![
-                ("YEAR", term.year.clone()),
-                ("TERM", term.term.clone()),
-                ("SCH_VALUE", String::new()),
-            ]),
-        )
-        .await?;
-        let courses = parser::courses(&text(&page)?);
-        if !courses.is_empty() {
-            selected = Some((term.clone(), courses));
-            break;
-        }
-    }
-    let Some((term, courses)) = selected else {
-        return Err("이번 학기 사이버캠퍼스 강좌를 찾지 못했습니다.".into());
-    };
+    let (term, courses) = current_courses(connector, http, cancel).await?;
     let year: i32 = term
         .year
         .parse()
@@ -134,6 +181,11 @@ pub async fn sync<H: Http>(
                 .map(|course| CourseInput {
                     key: course.key.clone(),
                     name: course.name.clone(),
+                    meeting: course.meeting.as_ref().map(|meeting| CourseMeeting {
+                        weekdays: meeting.weekdays.clone(),
+                        start: meeting.start.clone(),
+                        end: meeting.end.clone(),
+                    }),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -613,15 +665,24 @@ pub struct Status {
     /// eClass rejected the saved login; automatic syncs stop until it is saved again.
     pub rejected: bool,
     pub courses: Vec<crate::storage::cybercampus::CybercampusCourse>,
+    /// A device of a Rhythm 계정: whether the account keeps the login on
+    /// its server, as last heard (`server.rs`). Absent on any other device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<server::ServerView>,
 }
-fn status(state: &crate::AppState) -> Result<Status, String> {
+fn status(state: &crate::Core) -> Result<Status, String> {
     let connector = &state.archive.cybercampus;
     Ok(Status {
-        id: connector.vault.load()?.map(|credentials| credentials.id),
+        id: connector
+            .vault
+            .load()?
+            .map(|credentials| credentials.id.clone()),
         rejected: connector.session.rejected(),
         courses: with_store(&state.store, |s| s.cybercampus_courses())?,
+        server: server::Here::of(state).view()?,
     })
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn cybercampus_status(
     state: tauri::State<'_, crate::AppState>,
@@ -630,6 +691,7 @@ pub async fn cybercampus_status(
     status(&state)
 }
 /// Checks the login against eClass and stores it only when the site accepts it.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn cybercampus_save_login(
     state: tauri::State<'_, crate::AppState>,
@@ -644,16 +706,32 @@ pub async fn cybercampus_save_login(
     if state.archive.status()?.running {
         return Err("동기화가 끝난 뒤 다시 시도해 주세요.".into());
     }
-    let connector = &state.archive.cybercampus;
+    if server::fetched_by_server(&state.archive.cybercampus) {
+        return Err(
+            "로그인을 서버에 맡겨 두었습니다. 이 기기에 저장하려면 먼저 이 기기로 되돌려 주세요."
+                .into(),
+        );
+    }
+    save_login(&state.archive.cybercampus, &client::Reqwest, &credentials).await?;
+    status(&state)
+}
+/// Saves a login eClass accepts. A device whose credential store cannot keep
+/// it now refuses with the store's reason before anything is sent to eClass.
+pub(crate) async fn save_login<H: Http>(
+    connector: &Connector,
+    http: &H,
+    credentials: &credentials::Credentials,
+) -> Result<(), String> {
+    connector.vault.availability()?;
     connector
         .session
-        .login(&client::Reqwest, &credentials, &AtomicBool::new(false))
+        .login(http, credentials, &AtomicBool::new(false))
         .await?;
-    connector.vault.save(&credentials)?;
-    status(&state)
+    connector.vault.save(credentials)
 }
 /// Deletes the stored login and the in-memory session. Archived notices and
 /// deadlines stay, like any other source's archive.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn cybercampus_forget_login(
     state: tauri::State<'_, crate::AppState>,
@@ -664,6 +742,77 @@ pub async fn cybercampus_forget_login(
     connector.session.reset().await;
     status(&state)
 }
+/// The login a command was given: both parts, or none.
+fn login_of(
+    id: Option<String>,
+    password: Option<String>,
+) -> Result<Option<credentials::Credentials>, String> {
+    let password = password.map(zeroize::Zeroizing::new);
+    match (id, password) {
+        (None, None) => Ok(None),
+        (Some(id), Some(password)) => credentials::Credentials::new(&id, &password).map(Some),
+        _ => Err("학번과 비밀번호를 함께 넣어 주세요.".into()),
+    }
+}
+/// The server's side of 사이버캠퍼스 on a device of a Rhythm 계정, as the
+/// server answers now (`server.rs`).
+#[cfg(feature = "app")]
+#[tauri::command]
+pub async fn cybercampus_server_status(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<server::ServerStatus, String> {
+    let _lease = state.operation_gate.shared().await?;
+    server::Here::of(&state).status().await
+}
+/// 로그인을 서버에 맡기기: the given login, or else the one kept here.
+#[cfg(feature = "app")]
+#[tauri::command]
+pub async fn cybercampus_server_hand_over(
+    state: tauri::State<'_, crate::AppState>,
+    id: Option<String>,
+    password: Option<String>,
+) -> Result<server::ServerStatus, String> {
+    let lease = state.operation_gate.shared().await?;
+    let login = login_of(id, password)?;
+    let running = state.archive.status()?.running;
+    server::Here::of(&state)
+        .hand_over(&lease, login, running)
+        .await
+}
+/// 이 기기로 되돌리기 (with the login) or 서버에서 로그인 지우기 (without).
+#[cfg(feature = "app")]
+#[tauri::command]
+pub async fn cybercampus_server_take_back(
+    state: tauri::State<'_, crate::AppState>,
+    id: Option<String>,
+    password: Option<String>,
+) -> Result<server::ServerStatus, String> {
+    let lease = state.operation_gate.shared().await?;
+    let login = login_of(id, password)?;
+    server::Here::of(&state)
+        .take_back(&lease, &client::Reqwest, login)
+        .await
+}
+/// 새로고침 on the server.
+#[cfg(feature = "app")]
+#[tauri::command]
+pub async fn cybercampus_server_refresh(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<rhythm_device_sync::wire::core_jobs::CybercampusJob, String> {
+    let _lease = state.operation_gate.shared().await?;
+    server::Here::of(&state).refresh().await
+}
+/// The server's automatic interval in minutes, or none for 새로고침 only.
+#[cfg(feature = "app")]
+#[tauri::command]
+pub async fn cybercampus_server_interval(
+    state: tauri::State<'_, crate::AppState>,
+    minutes: Option<u32>,
+) -> Result<Option<u32>, String> {
+    let _lease = state.operation_gate.shared().await?;
+    server::Here::of(&state).set_interval(minutes)
+}
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn cybercampus_tasks(
     state: tauri::State<'_, crate::AppState>,

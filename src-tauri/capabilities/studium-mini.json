@@ -5,10 +5,18 @@
   "windows": [
     "studium-mini"
   ],
+  "platforms": [
+    "linux",
+    "macOS",
+    "windows"
+  ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-get-snapshot",
+    "allow-planner-active-session",
+    "allow-planner-pause-session",
+    "allow-planner-resume-session",
     "allow-studium-cancel",
     "allow-studium-close-mini",
     "allow-studium-mini-set-on-top",

@@ -1,0 +1,572 @@
+{
+  "source": "oh_my_date b7dbd54, packages/llm: output-contract.ts, structured-messages.ts, fake-llm.ts and Ajv 8 as schema-registry.ts configures it, run with Node 24 (docs/planner/README.md, \"LLM layer\")",
+  "systemMessages": {
+    "decomposition@v3": {
+      "schemaId": "llm.decomposition.v1",
+      "sha256": "1fc57989dde59dd87ff2b36155d12cbff8415271fa6c9cf4d63fa06604affeb0",
+      "length": 3219
+    },
+    "decomposition@v4": {
+      "schemaId": "llm.decomposition.v2",
+      "sha256": "d7c8b9715eb0734f56be436a9ec92a0072eaa897c3f27ba2a2028dfb27cd9fd3",
+      "length": 5179
+    },
+    "task_parse@v1": {
+      "schemaId": "llm.task_parse.v1",
+      "sha256": "74ee64e8982372c83409db2f5c2660e175308a0f6939d7770a77fac68735a9e8",
+      "length": 6904
+    },
+    "commitment_parse@v1": {
+      "schemaId": "llm.commitment_parse.v1",
+      "sha256": "1e1066128f71af3d2059fc3da6e2715a7d208f596324f6c069b82089920f468b",
+      "length": 7475
+    }
+  },
+  "contracts": {
+    "llm.decomposition.v1": "# Output contract (llm.decomposition.v1)\n\nReply with exactly one JSON object that matches this contract and nothing else: no prose,\nno Markdown code fences, no comments, no text before or after the object.\n- Use exactly these property names and this nesting. Do not add, rename, flatten or omit\n  properties; every property marked (required) must be present, even when empty.\n- Respect every type, enum value and limit. Numbers are JSON numbers and booleans are\n  true/false, never strings.\n\nFields:\n- `steps` (required): array, 1 to 12 items\n- `steps[]` (required): object, no other keys\n- `steps[].key` (required): string, matching /^s[0-9]{1,2}$/\n- `steps[].title` (required): string, at most 120 characters\n- `steps[].deliverable` (required): string, at most 300 characters\n- `steps[].doneCriteria` (required): string, at most 300 characters\n- `steps[].kind` (required): one of \"prep\", \"work\", \"review\", \"buffer\"\n- `steps[].estimate` (required): object, no other keys\n- `steps[].estimate.p50Minutes` (required): integer, 5 to 2400\n- `steps[].estimate.p90Minutes` (required): integer, 5 to 4800\n- `steps[].dependsOn` (required): array, any number of items\n- `steps[].dependsOn[]` (each item): string\n- `steps[].splittable` (required): boolean (true or false)\n- `assumptions` (required): array, any number of items\n- `assumptions[]` (each item): string, at most 200 characters\n- `questionsRemaining` (required): array, at most 5 items\n- `questionsRemaining[]` (each item): string\n\nMinimal valid example (shape only: replace every value with real content and add as many\narray items as the rules above require):\n{\"steps\":[{\"key\":\"s0\",\"title\":\"title\",\"deliverable\":\"deliverable\",\"doneCriteria\":\"doneCriteria\",\"kind\":\"prep\",\"estimate\":{\"p50Minutes\":5,\"p90Minutes\":5},\"dependsOn\":[],\"splittable\":false}],\"assumptions\":[],\"questionsRemaining\":[]}",
+    "llm.decomposition.v2": "# Output contract (llm.decomposition.v2)\n\nReply with exactly one JSON object that matches this contract and nothing else: no prose,\nno Markdown code fences, no comments, no text before or after the object.\n- Use exactly these property names and this nesting. Do not add, rename, flatten or omit\n  properties; every property marked (required) must be present, even when empty.\n- Respect every type, enum value and limit. Numbers are JSON numbers and booleans are\n  true/false, never strings.\n\nFields:\n- `steps` (required): array, 1 to 12 items\n- `steps[]` (required): object, no other keys\n- `steps[].key` (required): string, matching /^s[0-9]{1,2}$/\n- `steps[].title` (required): string, at most 120 characters\n- `steps[].deliverable` (required): string, at most 300 characters\n- `steps[].doneCriteria` (required): string, at most 300 characters\n- `steps[].kind` (required): one of \"prep\", \"work\", \"review\", \"buffer\"\n- `steps[].estimate` (required): object, no other keys\n- `steps[].estimate.p50Minutes` (required): integer, 5 to 2400\n- `steps[].estimate.p90Minutes` (required): integer, 5 to 4800\n- `steps[].dependsOn` (required): array, any number of items\n- `steps[].dependsOn[]` (each item): string\n- `steps[].splittable` (required): boolean (true or false)\n- `assumptions` (required): array, any number of items\n- `assumptions[]` (each item): string, at most 200 characters\n- `questionsRemaining` (required): array, at most 5 items\n- `questionsRemaining[]` (each item): string\n- `evidence` (required): array, at most 12 items\n- `evidence[]` (required): object, no other keys\n- `evidence[].kind` (required): one of \"fact\", \"inference\"\n- `evidence[].docId` (required): string, at most 64 characters\n- `evidence[].sectionHash` (required): string, at most 64 characters\n- `evidence[].statement` (required): string, at most 200 characters\n- `evidence[].stepKeys` (required): array, at most 12 items\n- `evidence[].stepKeys[]` (each item): string, matching /^s[0-9]{1,2}$/\n\nMinimal valid example (shape only: replace every value with real content and add as many\narray items as the rules above require):\n{\"steps\":[{\"key\":\"s0\",\"title\":\"title\",\"deliverable\":\"deliverable\",\"doneCriteria\":\"doneCriteria\",\"kind\":\"prep\",\"estimate\":{\"p50Minutes\":5,\"p90Minutes\":5},\"dependsOn\":[],\"splittable\":false}],\"assumptions\":[],\"questionsRemaining\":[],\"evidence\":[]}",
+    "llm.task_parse.v1": "# Output contract (llm.task_parse.v1)\n\nReply with exactly one JSON object that matches this contract and nothing else: no prose,\nno Markdown code fences, no comments, no text before or after the object.\n- Use exactly these property names and this nesting. Do not add, rename, flatten or omit\n  properties; every property marked (required) must be present, even when empty.\n- Respect every type, enum value and limit. Numbers are JSON numbers and booleans are\n  true/false, never strings.\n\nFields:\n- `items` (required): array, at most 10 items\n- `items[]` (required): object, no other keys\n- `items[].title` (required): string, 1-200 characters\n- `items[].dueDate` (required): string, matching /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ or null\n- `items[].dueTime` (required): string, matching /^[0-2][0-9]:[0-5][0-9]$/ or null\n- `items[].dateWasGuessed` (required): boolean (true or false)\n- `items[].meridiemWasGuessed` (required): boolean (true or false)\n- `leftover` (required): string, at most 500 characters\n\nMinimal valid example (shape only: replace every value with real content and add as many\narray items as the rules above require):\n{\"items\":[{\"title\":\"title\",\"dueDate\":\"2026-01-02\",\"dueTime\":null,\"dateWasGuessed\":false,\"meridiemWasGuessed\":false}],\"leftover\":\"\"}",
+    "llm.commitment_parse.v1": "# Output contract (llm.commitment_parse.v1)\n\nReply with exactly one JSON object that matches this contract and nothing else: no prose,\nno Markdown code fences, no comments, no text before or after the object.\n- Use exactly these property names and this nesting. Do not add, rename, flatten or omit\n  properties; every property marked (required) must be present, even when empty.\n- Respect every type, enum value and limit. Numbers are JSON numbers and booleans are\n  true/false, never strings.\n\nFields:\n- `items` (required): array, at most 10 items\n- `items[]` (required): object, no other keys\n- `items[].title` (required): string, 1-200 characters\n- `items[].date` (required): string, matching /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/\n- `items[].startTime` (required): string, matching /^[0-2][0-9]:[0-5][0-9]$/ or null\n- `items[].endTime` (required): string, matching /^[0-2][0-9]:[0-5][0-9]$/ or null\n- `items[].endDate` (required): string, matching /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ or null\n- `items[].weeklyDays` (required): array, 1 to 7 items, each one of \"MO\", \"TU\", \"WE\", \"TH\", \"FR\", \"SA\", \"SU\" or null\n- `items[].untilDate` (required): string, matching /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ or null\n- `items[].dateWasGuessed` (required): boolean (true or false)\n- `items[].meridiemWasGuessed` (required): boolean (true or false)\n- `leftover` (required): string, at most 500 characters\n\nMinimal valid example (shape only: replace every value with real content and add as many\narray items as the rules above require):\n{\"items\":[{\"title\":\"title\",\"date\":\"2026-01-02\",\"startTime\":\"15:00\",\"endTime\":null,\"endDate\":null,\"weeklyDays\":null,\"untilDate\":null,\"dateWasGuessed\":false,\"meridiemWasGuessed\":false}],\"leftover\":\"\"}",
+    "llm.synthetic_mixed.v1": "# Output contract (llm.synthetic_mixed.v1)\n\nReply with exactly one JSON object that matches this contract and nothing else: no prose,\nno Markdown code fences, no comments, no text before or after the object.\n- Use exactly these property names and this nesting. Do not add, rename, flatten or omit\n  properties; every property marked (required) must be present, even when empty.\n- Respect every type, enum value and limit. Numbers are JSON numbers and booleans are\n  true/false, never strings.\n\nFields:\n- `classification` (required): one of \"new\", \"similar\"\n- `templateId` (optional): string, at most 120 characters\n- `confidence` (required): number, 0 to 1\n- `reasons` (required): array, 1 to 10 items\n- `reasons[]` (each item): string, 1-200 characters\n- `missingRequired` (optional): array, at most 9 items\n- `missingRequired[]` (each item): one of \"title\", \"dueAt\", 3, true, null\n- `count` (required): integer, >= 3\n- `limit` (optional): integer, <= 7\n- `ratio` (optional): number, >= 0.25\n- `label` (optional): string, at least 2 characters\n- `flag` (optional): boolean (true or false)\n- `nothing` (optional): null\n- `meta` (required): object\n- `meta.<key>` (optional, other keys matching /^[a-z]{1,16}$/): string, at most 30 characters or integer or boolean (true or false)\n- `tags` (required): array, at least 1 items\n- `tags[]` (required): object, no other keys\n- `tags[].name` (required): string, at most 10 characters\n- `tags[].weight` (optional): number, <= 2.5\n- `nested` (optional): object\n- `nested.x` (optional): array, any number of items\n- `nested.x[]` (each item): array, any number of items, each string\n- `maybeList` (optional): array, at least 2 items, each integer or null\n- `currency` (optional): string, matching /^[A-Z]{3}$/\n\nMinimal valid example (shape only: replace every value with real content and add as many\narray items as the rules above require):\n{\"classification\":\"new\",\"confidence\":0,\"reasons\":[\"reasons\"],\"meta\":{},\"tags\":[{\"name\":\"name\"}],\"count\":3}",
+    "llm.synthetic_open.v1": "# Output contract (llm.synthetic_open.v1)\n\nReply with exactly one JSON object that matches this contract and nothing else: no prose,\nno Markdown code fences, no comments, no text before or after the object.\n- Use exactly these property names and this nesting. Do not add, rename, flatten or omit\n  properties; every property marked (required) must be present, even when empty.\n- Respect every type, enum value and limit. Numbers are JSON numbers and booleans are\n  true/false, never strings.\n\nFields:\n- `<key>` (optional, other keys): integer, 0 to 5\n\nMinimal valid example (shape only: replace every value with real content and add as many\narray items as the rules above require):\n{}"
+  },
+  "examples": {
+    "llm.decomposition.v1": "{\"steps\":[{\"key\":\"s0\",\"title\":\"title\",\"deliverable\":\"deliverable\",\"doneCriteria\":\"doneCriteria\",\"kind\":\"prep\",\"estimate\":{\"p50Minutes\":5,\"p90Minutes\":5},\"dependsOn\":[],\"splittable\":false}],\"assumptions\":[],\"questionsRemaining\":[]}",
+    "llm.decomposition.v2": "{\"steps\":[{\"key\":\"s0\",\"title\":\"title\",\"deliverable\":\"deliverable\",\"doneCriteria\":\"doneCriteria\",\"kind\":\"prep\",\"estimate\":{\"p50Minutes\":5,\"p90Minutes\":5},\"dependsOn\":[],\"splittable\":false}],\"assumptions\":[],\"questionsRemaining\":[],\"evidence\":[]}",
+    "llm.task_parse.v1": "{\"items\":[{\"title\":\"title\",\"dueDate\":\"2026-01-02\",\"dueTime\":null,\"dateWasGuessed\":false,\"meridiemWasGuessed\":false}],\"leftover\":\"\"}",
+    "llm.commitment_parse.v1": "{\"items\":[{\"title\":\"title\",\"date\":\"2026-01-02\",\"startTime\":\"15:00\",\"endTime\":null,\"endDate\":null,\"weeklyDays\":null,\"untilDate\":null,\"dateWasGuessed\":false,\"meridiemWasGuessed\":false}],\"leftover\":\"\"}",
+    "llm.synthetic_mixed.v1": "{\"classification\":\"new\",\"confidence\":0,\"reasons\":[\"reasons\"],\"meta\":{},\"tags\":[{\"name\":\"name\"}],\"count\":3}",
+    "llm.synthetic_open.v1": "{}"
+  },
+  "renderErrors": {
+    "llm.bad_keyword.v1": "unsupported schema keyword format at email",
+    "llm.bad_ref.v1": "unsupported $ref #/definitions/a",
+    "llm.bad_union.v1": "unsupported schema type string,null"
+  },
+  "patternExamples": [
+    [
+      "^s[0-9]{1,2}$",
+      "s0"
+    ],
+    [
+      "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}$",
+      "00000000-0000"
+    ],
+    [
+      "^ab?c+\\.d{2}$",
+      "ac.dd"
+    ],
+    [
+      "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "0000-00-00"
+    ],
+    [
+      "^[0-2][0-9]:[0-5][0-9]$",
+      "00:00"
+    ]
+  ],
+  "patternErrors": {
+    "^(a|b)$": "unsupported pattern ^(a|b)$",
+    "^[^x]$": "unsupported pattern ^[^x]$",
+    "^a.b$": "unsupported pattern ^a.b$",
+    "^a{x}$": "unsupported pattern ^a{x}$",
+    "^[abc": "unsupported pattern ^[abc"
+  },
+  "hashes": [
+    {
+      "input": {},
+      "hash": "08f44b07b5901a25"
+    },
+    {
+      "input": {
+        "a": 1,
+        "b": 2
+      },
+      "hash": "a0ebc03bdc71de7b"
+    },
+    {
+      "input": {
+        "b": 2,
+        "a": 1
+      },
+      "hash": "a0ebc03bdc71de7b"
+    },
+    {
+      "input": [
+        1,
+        2,
+        3
+      ],
+      "hash": "28bbee4398699f19"
+    },
+    {
+      "input": {
+        "known": {}
+      },
+      "hash": "8cd9338a0f014192"
+    },
+    {
+      "input": {
+        "title": "x"
+      },
+      "hash": "aa4f312361db8871"
+    },
+    {
+      "input": "text",
+      "hash": "86de640a4d961994"
+    },
+    {
+      "input": 1.5,
+      "hash": "457d3818182e17b9"
+    },
+    {
+      "input": 1e+21,
+      "hash": "ba1aa6cca8a13b15"
+    },
+    {
+      "input": 0,
+      "hash": "af63ad4c86019caf"
+    },
+    {
+      "input": 0.1,
+      "hash": "4e18dd181d0a2066"
+    },
+    {
+      "input": null,
+      "hash": "5b9bc4ba528108e4"
+    },
+    {
+      "input": true,
+      "hash": "5b5c98ef514dbfa5"
+    },
+    {
+      "input": {
+        "s": "줄\n바꿈 \"따옴표\" \\ \u0001   ",
+        "n": [
+          1,
+          2.5,
+          1e-7,
+          123456789012
+        ]
+      },
+      "hash": "b41d7c5acd812c54"
+    },
+    {
+      "input": {
+        "nested": {
+          "z": [
+            {
+              "y": 1,
+              "x": null
+            }
+          ],
+          "a": false
+        }
+      },
+      "hash": "e9175ef19009f079"
+    }
+  ],
+  "userMessage": {
+    "input": {
+      "a": [
+        1.5,
+        2,
+        "x",
+        1e+21,
+        1e-7,
+        true,
+        null,
+        "ㄱ\"\\\n\u0001"
+      ],
+      "b": 1,
+      "c": {
+        "y": 2,
+        "z": {
+          "k": []
+        }
+      }
+    },
+    "content": "{\"a\":[1.5,2,\"x\",1e+21,1e-7,true,null,\"ㄱ\\\"\\\\\\n\\u0001\"],\"b\":1,\"c\":{\"y\":2,\"z\":{\"k\":[]}}}"
+  },
+  "validation": {
+    "llm.decomposition.v1": [
+      {
+        "input": {
+          "steps": "nope"
+        },
+        "errors": [
+          "/ must have required property 'assumptions' [required]",
+          "/ must have required property 'questionsRemaining' [required]",
+          "/steps must be array [type]"
+        ]
+      },
+      {
+        "input": {},
+        "errors": [
+          "/ must have required property 'steps' [required]",
+          "/ must have required property 'assumptions' [required]",
+          "/ must have required property 'questionsRemaining' [required]"
+        ]
+      },
+      {
+        "input": {
+          "steps": [],
+          "assumptions": [],
+          "questionsRemaining": []
+        },
+        "errors": [
+          "/steps must NOT have fewer than 1 items [minItems]"
+        ]
+      },
+      {
+        "input": {
+          "steps": [
+            {
+              "key": "x1",
+              "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+              "deliverable": "",
+              "doneCriteria": "",
+              "kind": "other",
+              "estimate": {
+                "p50Minutes": 1,
+                "p90Minutes": 5000.5
+              },
+              "dependsOn": [
+                1
+              ],
+              "splittable": "yes",
+              "extra": 1
+            }
+          ],
+          "assumptions": [
+            "a"
+          ],
+          "questionsRemaining": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6"
+          ],
+          "more": true
+        },
+        "errors": [
+          "/ must NOT have additional properties [additionalProperties]",
+          "/steps/0 must NOT have additional properties [additionalProperties]",
+          "/steps/0/key must match pattern \"^s[0-9]{1,2}$\" [pattern]",
+          "/steps/0/title must NOT have more than 120 characters [maxLength]",
+          "/steps/0/kind must be equal to one of the allowed values [enum]",
+          "/steps/0/estimate/p50Minutes must be >= 5 [minimum]",
+          "/steps/0/estimate/p90Minutes must be integer [type]",
+          "/steps/0/estimate/p90Minutes must be <= 4800 [maximum]",
+          "/steps/0/dependsOn/0 must be string [type]",
+          "/steps/0/splittable must be boolean [type]",
+          "/questionsRemaining must NOT have more than 5 items [maxItems]"
+        ]
+      },
+      {
+        "input": [],
+        "errors": [
+          "/ must be object [type]"
+        ]
+      },
+      {
+        "input": null,
+        "errors": [
+          "/ must be object [type]"
+        ]
+      }
+    ],
+    "llm.task_parse.v1": [
+      {
+        "input": {
+          "items": [
+            {
+              "title": "",
+              "dueDate": "2026-1-1",
+              "dueTime": null,
+              "dateWasGuessed": false,
+              "meridiemWasGuessed": false
+            }
+          ],
+          "leftover": ""
+        },
+        "errors": [
+          "/items/0/title must NOT have fewer than 1 characters [minLength]",
+          "/items/0/dueDate must match pattern \"^[0-9]{4}-[0-9]{2}-[0-9]{2}$\" [pattern]",
+          "/items/0/dueDate must be null [type]",
+          "/items/0/dueDate must match a schema in anyOf [anyOf]"
+        ]
+      },
+      {
+        "input": {
+          "items": [
+            {
+              "title": "a",
+              "dueDate": 5,
+              "dueTime": "25:00",
+              "dateWasGuessed": false,
+              "meridiemWasGuessed": false
+            }
+          ],
+          "leftover": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "errors": [
+          "/items/0/dueDate must be string [type]",
+          "/items/0/dueDate must be null [type]",
+          "/items/0/dueDate must match a schema in anyOf [anyOf]",
+          "/leftover must NOT have more than 500 characters [maxLength]"
+        ]
+      }
+    ],
+    "llm.commitment_parse.v1": [
+      {
+        "input": {
+          "items": [
+            {
+              "title": "a",
+              "date": "2026-01-01",
+              "startTime": null,
+              "endTime": null,
+              "endDate": null,
+              "weeklyDays": [
+                "XX"
+              ],
+              "untilDate": null,
+              "dateWasGuessed": false,
+              "meridiemWasGuessed": false
+            }
+          ],
+          "leftover": ""
+        },
+        "errors": [
+          "/items/0/weeklyDays/0 must be equal to one of the allowed values [enum]",
+          "/items/0/weeklyDays must be null [type]",
+          "/items/0/weeklyDays must match a schema in anyOf [anyOf]"
+        ]
+      },
+      {
+        "input": {
+          "items": [
+            {
+              "title": "a",
+              "date": "2026-01-01",
+              "startTime": null,
+              "endTime": null,
+              "endDate": null,
+              "weeklyDays": [],
+              "untilDate": null,
+              "dateWasGuessed": false,
+              "meridiemWasGuessed": false
+            }
+          ],
+          "leftover": ""
+        },
+        "errors": [
+          "/items/0/weeklyDays must NOT have fewer than 1 items [minItems]",
+          "/items/0/weeklyDays must be null [type]",
+          "/items/0/weeklyDays must match a schema in anyOf [anyOf]"
+        ]
+      }
+    ],
+    "llm.decomposition.v2": [
+      {
+        "input": {
+          "steps": [],
+          "assumptions": [],
+          "questionsRemaining": [],
+          "evidence": [
+            {
+              "kind": "fact",
+              "docId": "d",
+              "sectionHash": "h",
+              "statement": "s",
+              "stepKeys": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "errors": [
+          "/steps must NOT have fewer than 1 items [minItems]",
+          "/evidence/0/stepKeys/0 must match pattern \"^s[0-9]{1,2}$\" [pattern]"
+        ]
+      }
+    ],
+    "llm.synthetic_mixed.v1": [
+      {
+        "input": {
+          "classification": "new",
+          "confidence": 0,
+          "reasons": [
+            "reasons"
+          ],
+          "meta": {},
+          "tags": [
+            {
+              "name": "name"
+            }
+          ],
+          "count": 3
+        },
+        "errors": []
+      },
+      {
+        "input": {
+          "classification": "old",
+          "confidence": 1.5,
+          "reasons": [],
+          "meta": {
+            "Bad": 1,
+            "ok": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "n": 2.5
+          },
+          "tags": [
+            {
+              "name": "abcdefghijk",
+              "weight": 3,
+              "extra": 1
+            }
+          ],
+          "count": 2.5,
+          "limit": 8,
+          "ratio": 0.1,
+          "label": "a",
+          "flag": "no",
+          "nothing": 0,
+          "nested": {
+            "x": [
+              [
+                "a",
+                1
+              ]
+            ]
+          },
+          "maybeList": [
+            1
+          ],
+          "currency": "kr",
+          "templateId": 5,
+          "missingRequired": [
+            "nope",
+            3,
+            null
+          ]
+        },
+        "errors": [
+          "/classification must be equal to one of the allowed values [enum]",
+          "/templateId must be string [type]",
+          "/confidence must be <= 1 [maximum]",
+          "/reasons must NOT have fewer than 1 items [minItems]",
+          "/missingRequired/0 must be equal to one of the allowed values [enum]",
+          "/count must be integer [type]",
+          "/count must be >= 3 [minimum]",
+          "/limit must be <= 7 [maximum]",
+          "/ratio must be >= 0.25 [minimum]",
+          "/label must NOT have fewer than 2 characters [minLength]",
+          "/flag must be boolean [type]",
+          "/nothing must be null [type]",
+          "/meta must match pattern \"^[a-z]{1,16}$\" [pattern]",
+          "/meta property name must be valid [propertyNames]",
+          "/meta/ok must NOT have more than 30 characters [maxLength]",
+          "/meta/ok must be integer [type]",
+          "/meta/ok must be boolean [type]",
+          "/meta/ok must match a schema in anyOf [anyOf]",
+          "/meta/n must be string [type]",
+          "/meta/n must be integer [type]",
+          "/meta/n must be boolean [type]",
+          "/meta/n must match a schema in anyOf [anyOf]",
+          "/tags/0 must NOT have additional properties [additionalProperties]",
+          "/tags/0/name must NOT have more than 10 characters [maxLength]",
+          "/tags/0/weight must be <= 2.5 [maximum]",
+          "/nested/x/0/1 must be string [type]",
+          "/maybeList must NOT have fewer than 2 items [minItems]",
+          "/maybeList must be null [type]",
+          "/maybeList must match a schema in anyOf [anyOf]",
+          "/currency must match pattern \"^[A-Z]{3}$\" [pattern]"
+        ]
+      },
+      {
+        "input": {},
+        "errors": [
+          "/ must have required property 'classification' [required]",
+          "/ must have required property 'confidence' [required]",
+          "/ must have required property 'reasons' [required]",
+          "/ must have required property 'meta' [required]",
+          "/ must have required property 'tags' [required]",
+          "/ must have required property 'count' [required]"
+        ]
+      },
+      {
+        "input": {
+          "classification": "new",
+          "confidence": 0,
+          "reasons": [
+            "r"
+          ],
+          "meta": {},
+          "tags": "x",
+          "count": 3,
+          "extra": true,
+          "more": 1
+        },
+        "errors": [
+          "/ must NOT have additional properties [additionalProperties]",
+          "/ must NOT have additional properties [additionalProperties]",
+          "/tags must be array [type]"
+        ]
+      },
+      {
+        "input": {
+          "classification": "new",
+          "confidence": 0,
+          "reasons": [
+            ""
+          ],
+          "meta": [],
+          "tags": [],
+          "count": 3,
+          "nested": [],
+          "maybeList": "x",
+          "currency": "KRWX"
+        },
+        "errors": [
+          "/reasons/0 must NOT have fewer than 1 characters [minLength]",
+          "/meta must be object [type]",
+          "/tags must NOT have fewer than 1 items [minItems]",
+          "/nested must be object [type]",
+          "/maybeList must be array [type]",
+          "/maybeList must be null [type]",
+          "/maybeList must match a schema in anyOf [anyOf]",
+          "/currency must match pattern \"^[A-Z]{3}$\" [pattern]"
+        ]
+      }
+    ],
+    "llm.synthetic_open.v1": [
+      {
+        "input": {
+          "a": 6,
+          "b": "x",
+          "c": 1.5,
+          "d": 0
+        },
+        "errors": [
+          "/a must be <= 5 [maximum]",
+          "/b must be integer [type]",
+          "/c must be integer [type]"
+        ]
+      },
+      {
+        "input": [],
+        "errors": [
+          "/ must be object [type]"
+        ]
+      },
+      {
+        "input": {},
+        "errors": []
+      }
+    ]
+  }
+}

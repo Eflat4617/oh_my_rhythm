@@ -6,9 +6,19 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 
+mod blocks;
 mod model;
+mod overload;
+mod replan;
 mod tasks;
+pub(crate) use blocks::DueBlockReminder;
+#[cfg(any(target_os = "android", test))]
+pub(crate) use blocks::BLOCK_REMINDER_LEAD_MS;
 pub use model::*;
+#[cfg(test)]
+pub(crate) use overload::OVERLOAD_WEEKS;
+pub(crate) use overload::{DueOverloadAlert, OverloadChoice};
+pub(crate) use replan::DueReplanAlert;
 
 // Proactive state is deliberately opt-in. Every default here keeps Rhythm in
 // the foreground: no autostart, no hidden window, no background collection and
@@ -99,7 +109,8 @@ pub(crate) fn delivery_attempt_count(
 const SETTINGS_COLUMNS: &str = "close_to_background,launch_at_login,start_hidden,\
 scheduler_enabled,scheduler_paused,scheduler_interval_minutes,scheduler_retry_minutes,\
 notifications_enabled,notification_sensitivity,quiet_hours_enabled,\
-quiet_hours_start_minutes,quiet_hours_end_minutes,updated_at";
+quiet_hours_start_minutes,quiet_hours_end_minutes,updated_at,block_reminders,\
+replan_detection,replan_alerts";
 const TASK_COLUMNS: &str = "task_id,interval_minutes,enabled,next_run_at,last_run_at,\
 last_outcome,consecutive_failures,last_error,created_at,updated_at";
 const EVENT_COLUMNS: &str = "id,document_id,revision_id,event_type,state,attempt_count,\
@@ -144,6 +155,9 @@ fn settings_row(row: &Row<'_>) -> rusqlite::Result<ProactiveSettings> {
             start: format_clock(row.get::<_, i64>(10)? as u16),
             end: format_clock(row.get::<_, i64>(11)? as u16),
         },
+        block_reminders: row.get(13)?,
+        replan_detection: row.get(14)?,
+        replan_alerts: row.get(15)?,
         updated_at: row.get(12)?,
     })
 }
@@ -334,7 +348,8 @@ impl Store {
                      scheduler_interval_minutes=?6,scheduler_retry_minutes=?7,
                      notifications_enabled=?8,notification_sensitivity=?9,
                      quiet_hours_enabled=?10,quiet_hours_start_minutes=?11,
-                     quiet_hours_end_minutes=?12,updated_at={NOW}
+                     quiet_hours_end_minutes=?12,block_reminders=?13,replan_detection=?14,
+                     replan_alerts=?15,updated_at={NOW}
                      WHERE id=1"
                 ),
                 params![
@@ -350,6 +365,9 @@ impl Store {
                     settings.quiet_hours.enabled,
                     start as i64,
                     end as i64,
+                    settings.block_reminders,
+                    settings.replan_detection,
+                    settings.replan_alerts,
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -529,73 +547,7 @@ impl Store {
     /// the bodies compare by `body_hash`, or by excerpt when a revision
     /// predates it.
     pub fn proactive_candidates(&self, limit: usize) -> Result<Vec<ProactiveCandidate>, String> {
-        let limit = limit.clamp(1, MAX_CANDIDATES) as i64;
-        let mut statement = self
-            .connection
-            .prepare(concat!(
-                "WITH baseline(value) AS (
-                   SELECT baseline_revision_id FROM proactive_baseline WHERE id=1
-                 ),
-                 first_revision(document_id,revision_id) AS (
-                   SELECT document_id,MIN(id) FROM document_revisions GROUP BY document_id
-                 ),
-                 revision_previous(document_id,revision_id,changed) AS (
-                   SELECT r.document_id,r.id,COALESCE(r.title<>p.title OR CASE
-                     WHEN NOT (r.original='' AND r.revision_hash IS NOT NULL)
-                       AND NOT (p.original='' AND p.revision_hash IS NOT NULL)
-                       THEN r.body_html<>p.body_html OR r.body_text<>p.body_text
-                     WHEN r.body_hash IS NOT NULL AND p.body_hash IS NOT NULL
-                       THEN r.body_hash<>p.body_hash
-                     ELSE substr(r.body_text,1,320)<>substr(p.body_text,1,320)
-                   END,1)
-                   FROM document_revisions r
-                   LEFT JOIN document_revisions p ON p.id=(
-                     SELECT MAX(prev.id) FROM document_revisions prev
-                     WHERE prev.document_id=r.document_id AND prev.id<r.id
-                   )
-                 ),
-                 candidates(
-                   document_id,revision_id,event_type,title,source_id,source_name,
-                   category,published_at,collected_at,historical,source_active
-                 ) AS (
-                   SELECT r.document_id,r.id,
-                     CASE WHEN f.revision_id=r.id THEN 'new' ELSE 'revision' END,
-                    r.title,d.source_id,", source_label!(), ",d.category,d.published_at,
-                    r.collected_at,d.historical,
-                    CASE WHEN s.supported=1 AND s.subscribed=1 AND NOT EXISTS(SELECT 1 FROM trashed_documents trash WHERE trash.document_id=d.id) AND (
-                      NOT EXISTS(SELECT 1 FROM source_extensions se WHERE se.source_id=s.id)
-                      OR EXISTS(
-                        SELECT 1 FROM source_extensions se
-                        JOIN extension_preferences ep ON ep.extension_id=se.extension_id
-                        WHERE se.source_id=s.id AND ep.enabled=1
-                      )
-                    ) THEN 1 ELSE 0 END
-                   FROM document_revisions r
-                   JOIN documents d ON d.id=r.document_id
-                   JOIN sources s ON s.id=d.source_id
-                   JOIN baseline b ON r.id>b.value
-                   JOIN first_revision f ON f.document_id=r.document_id
-                   JOIN revision_previous rp
-                     ON rp.document_id=r.document_id AND rp.revision_id=r.id
-                   WHERE NOT (d.historical=1 AND f.revision_id=r.id) AND rp.changed
-                 )
-                 SELECT c.document_id,c.revision_id,c.event_type,c.title,c.source_id,
-                        c.source_name,c.category,c.published_at,c.collected_at,c.historical,
-                        c.source_active
-                 FROM candidates c
-                 WHERE NOT EXISTS(
-                   SELECT 1 FROM proactive_dedupe dd
-                   WHERE dd.document_id=c.document_id AND dd.revision_id=c.revision_id
-                     AND dd.event_type=c.event_type
-                 )
-                 ORDER BY c.revision_id LIMIT ?1"
-            ))
-            .map_err(|e| e.to_string())?;
-        let rows = statement
-            .query_map([limit], candidate_row)
-            .map_err(|e| e.to_string())?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())
+        candidates_after(&self.connection, limit, 0)
     }
 
     /// Title/source metadata for one recorded event, so a restart can render
@@ -922,7 +874,7 @@ impl Store {
     /// Records confirmed display for a batch atomically. Every event must still
     /// be claimed/attempted at the matching attempt; one stale item rolls back
     /// the whole batch so history cannot describe a partially activated digest.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "android", target_os = "linux", test))]
     pub fn proactive_mark_delivered_batch(
         &self,
         events: &[(i64, u32)],
@@ -1247,4 +1199,80 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// [`Store::proactive_candidates`] on `connection`, above `floor` as well as
+/// the baseline: a server's core reads the server's shared feed this way
+/// (`storage/server_feed.rs`, PHASE8-PLAN E1), above how far it has looked.
+pub(crate) fn candidates_after(
+    connection: &Connection,
+    limit: usize,
+    floor: i64,
+) -> Result<Vec<ProactiveCandidate>, String> {
+    let limit = limit.clamp(1, MAX_CANDIDATES) as i64;
+    let mut statement = connection
+        .prepare(concat!(
+            "WITH baseline(value) AS (
+               SELECT baseline_revision_id FROM proactive_baseline WHERE id=1
+             ),
+             first_revision(document_id,revision_id) AS (
+               SELECT document_id,MIN(id) FROM document_revisions GROUP BY document_id
+             ),
+             revision_previous(document_id,revision_id,changed) AS (
+               SELECT r.document_id,r.id,COALESCE(r.title<>p.title OR CASE
+                 WHEN NOT (r.original='' AND r.revision_hash IS NOT NULL)
+                   AND NOT (p.original='' AND p.revision_hash IS NOT NULL)
+                   THEN r.body_html<>p.body_html OR r.body_text<>p.body_text
+                 WHEN r.body_hash IS NOT NULL AND p.body_hash IS NOT NULL
+                   THEN r.body_hash<>p.body_hash
+                 ELSE substr(r.body_text,1,320)<>substr(p.body_text,1,320)
+               END,1)
+               FROM document_revisions r
+               LEFT JOIN document_revisions p ON p.id=(
+                 SELECT MAX(prev.id) FROM document_revisions prev
+                 WHERE prev.document_id=r.document_id AND prev.id<r.id
+               )
+             ),
+             candidates(
+               document_id,revision_id,event_type,title,source_id,source_name,
+               category,published_at,collected_at,historical,source_active
+             ) AS (
+               SELECT r.document_id,r.id,
+                 CASE WHEN f.revision_id=r.id THEN 'new' ELSE 'revision' END,
+                r.title,d.source_id,", source_label!(), ",d.category,d.published_at,
+                r.collected_at,d.historical,
+                CASE WHEN s.supported=1 AND s.subscribed=1 AND NOT EXISTS(SELECT 1 FROM trashed_documents trash WHERE trash.document_id=d.id) AND (
+                  NOT EXISTS(SELECT 1 FROM source_extensions se WHERE se.source_id=s.id)
+                  OR EXISTS(
+                    SELECT 1 FROM source_extensions se
+                    JOIN extension_preferences ep ON ep.extension_id=se.extension_id
+                    WHERE se.source_id=s.id AND ep.enabled=1
+                  )
+                ) THEN 1 ELSE 0 END
+               FROM document_revisions r
+               JOIN documents d ON d.id=r.document_id
+               JOIN sources s ON s.id=d.source_id
+               JOIN baseline b ON r.id>MAX(b.value,?2)
+               JOIN first_revision f ON f.document_id=r.document_id
+               JOIN revision_previous rp
+                 ON rp.document_id=r.document_id AND rp.revision_id=r.id
+               WHERE NOT (d.historical=1 AND f.revision_id=r.id) AND rp.changed
+             )
+             SELECT c.document_id,c.revision_id,c.event_type,c.title,c.source_id,
+                    c.source_name,c.category,c.published_at,c.collected_at,c.historical,
+                    c.source_active
+             FROM candidates c
+             WHERE NOT EXISTS(
+               SELECT 1 FROM proactive_dedupe dd
+               WHERE dd.document_id=c.document_id AND dd.revision_id=c.revision_id
+                 AND dd.event_type=c.event_type
+             )
+             ORDER BY c.revision_id LIMIT ?1"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map(params![limit, floor], candidate_row)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
 }

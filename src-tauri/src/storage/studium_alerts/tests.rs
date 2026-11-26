@@ -1,7 +1,11 @@
 use super::*;
 use crate::storage::{
-    UNDO_ALERTS, UNDO_BODY_HASH, UNDO_DATES, UNDO_FEED, UNDO_FEED_SYNC, UNDO_KNOWN_BOARDS,
-    UNDO_MINI_GEOMETRY, UNDO_PREVIOUS_MANIFEST, UNDO_REMINDERS, UNDO_TODO_DOCUMENT,
+    UNDO_AI_JOBS, UNDO_ALERTS, UNDO_ASSISTANT, UNDO_BLOCK_REMINDERS, UNDO_BODY_HASH,
+    UNDO_CAFETERIA, UNDO_CAMPUS, UNDO_COURSE_TIMES, UNDO_DATES, UNDO_DEVICE_SYNC, UNDO_FEED,
+    UNDO_FEED_SYNC, UNDO_KNOWN_BOARDS, UNDO_MINI_GEOMETRY, UNDO_NOTICE_REQUIREMENTS,
+    UNDO_OVERLOAD_ALERTS, UNDO_PREVIOUS_MANIFEST, UNDO_PROVIDER, UNDO_REASONING_EFFORT,
+    UNDO_REMINDERS, UNDO_REPLAN_ALERTS, UNDO_SEMESTER, UNDO_SERVER_FEED, UNDO_SERVER_SETTINGS,
+    UNDO_STUDIUM_FOCUS, UNDO_TODO_DOCUMENT, UNDO_TODO_TASKS,
 };
 
 fn fixture() -> (tempfile::TempDir, Store) {
@@ -475,7 +479,7 @@ fn populated_schema_twenty_eight_upgrade_and_settings_backup_preserve_rules_with
     settings.clock_format = "24h".into();
     settings.auto_trash_months = 6;
     store.save(&settings).unwrap();
-    store.connection.execute_batch(&format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS} PRAGMA user_version=28;")).unwrap();
+    store.connection.execute_batch(&format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS} PRAGMA user_version=28;")).unwrap();
     drop(store);
     let store = Store::open(&directory.path().join("alerts.db")).unwrap();
     assert_eq!(store.studium_auto_interval().unwrap(), 17);
@@ -531,7 +535,7 @@ fn populated_schema_twenty_eight_upgrade_and_settings_backup_preserve_rules_with
 #[test]
 fn alert_migration_failure_keeps_schema_twenty_eight_and_sentinel() {
     let (directory, store) = fixture();
-    store.connection.execute_batch(&format!("{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS} CREATE TABLE studium_alert_rules(sentinel TEXT); INSERT INTO studium_alert_rules VALUES('keep'); PRAGMA user_version=28;")).unwrap();
+    store.connection.execute_batch(&format!("{UNDO_SERVER_FEED}{UNDO_PROVIDER}{UNDO_AI_JOBS}{UNDO_SERVER_SETTINGS}{UNDO_REASONING_EFFORT}{UNDO_DEVICE_SYNC}{UNDO_CAFETERIA}{UNDO_OVERLOAD_ALERTS}{UNDO_COURSE_TIMES}{UNDO_CAMPUS}{UNDO_NOTICE_REQUIREMENTS}{UNDO_SEMESTER}{UNDO_STUDIUM_FOCUS}{UNDO_REPLAN_ALERTS}{UNDO_ASSISTANT}{UNDO_BLOCK_REMINDERS}{UNDO_TODO_TASKS}{UNDO_KNOWN_BOARDS}{UNDO_PREVIOUS_MANIFEST}{UNDO_BODY_HASH}{UNDO_FEED_SYNC}{UNDO_FEED}{UNDO_REMINDERS}{UNDO_DATES}{UNDO_TODO_DOCUMENT}{UNDO_MINI_GEOMETRY}{UNDO_ALERTS} CREATE TABLE studium_alert_rules(sentinel TEXT); INSERT INTO studium_alert_rules VALUES('keep'); PRAGMA user_version=28;")).unwrap();
     drop(store);
     assert!(Store::open(&directory.path().join("alerts.db")).is_err());
     let connection = Connection::open(directory.path().join("alerts.db")).unwrap();

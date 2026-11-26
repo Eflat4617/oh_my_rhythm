@@ -26,34 +26,9 @@ pub(super) fn validate_destination(url: &Url, origin: &Url) -> Result<(), String
     }
     Ok(())
 }
-pub(super) fn public_ip(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(a == 0
-                || a == 10
-                || a == 127
-                || a >= 224
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 169 && b == 254)
-                || (a == 172 && (16..=31).contains(&b))
-                || (a == 192 && b == 168)
-                || (a == 192 && b == 0 && [0, 2].contains(&c))
-                || (a == 198 && [18, 19].contains(&b))
-                || (a == 198 && b == 51 && c == 100)
-                || (a == 203 && b == 0 && c == 113))
-        }
-        IpAddr::V6(ip) => {
-            if let Some(v4) = ip.to_ipv4_mapped() {
-                return public_ip(IpAddr::V4(v4));
-            }
-            let s = ip.segments();
-            (s[0] & 0xe000) == 0x2000
-                && s[0] != 0x2002
-                && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
-        }
-    }
-}
+// One address rule for every outbound route (`crates/sources` `policy.rs`),
+// NAT64 included.
+pub(super) use crate::archive::network::public_ip;
 // The fake transport changes only the network boundary; production disk/hash/resume logic is shared.
 pub(super) trait Transport: Sync {
     fn response(

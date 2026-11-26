@@ -1,0 +1,36 @@
+# Caddy in front of Rhythm's server with accounts (PHASE8-PLAN §2.4, DECISIONS
+# D86). Replace the name with the server's and the address with the machine's
+# own (the private address behind a cloud's public one), then
+# `caddy validate --config /etc/caddy/Caddyfile`. Caddy gets and renews the
+# certificate (HTTP-01 on port 80); the server stays on loopback. Access logs
+# stay off (Caddy's default): the server logs what it needs without addresses.
+
+rhythm.example.org {
+	# The machine's own private address; 10.0.0.2 is only an example.
+	bind 10.0.0.2
+	header Strict-Transport-Security "max-age=31536000"
+	# Optional: public downloads of the apps as plain files (no listing). Put the
+	# APK, the .deb and scripts/install-linux.sh (as install.sh) in
+	# /var/www/rhythm/download/, link Rhythm.apk and Rhythm.deb to the newest and
+	# keep a .sha256 beside each (the installer checks Rhythm.deb.sha256).
+	@apk path /download/*.apk
+	header @apk Content-Type application/vnd.android.package-archive
+	@deb path /download/*.deb
+	header @deb Content-Type application/vnd.debian.binary-package
+	@sh path /download/*.sh
+	header @sh Content-Type "text/x-shellscript; charset=utf-8"
+	handle /download/* {
+		root * /var/www/rhythm
+		file_server
+	}
+
+	handle {
+		request_body {
+			max_size 33MB
+		}
+		reverse_proxy 127.0.0.1:7820 {
+			# Pulls answer as NDJSON streams and /v1/events holds a request open.
+			flush_interval -1
+		}
+	}
+}

@@ -2,12 +2,13 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import type { FeedBoardHealth, SourceGroup, SourceInfo, SubscribeResult, SyncStatus } from './types';
-  import { archiveDate, archiveError, organizationLabel, sourceStatus } from './archive-format';
+  import { archiveDate, archiveError, organizationLabel, PHONE_IMPORT_BEHIND, PHONE_IMPORT_KEEP_OPEN, sourceStatus } from './archive-format';
   import { clock } from './clock.svelte';
   import Icon from './Icon.svelte';
   import Hint from './Hint.svelte';
   import Popover from './Popover.svelte';
   import CybercampusSettings from './CybercampusSettings.svelte';
+  import { isAndroid } from './platform';
 
   // Each source extension's pane manages only the sources that extension owns.
   let { enabled, extension }: { enabled: boolean; extension: string } = $props();
@@ -27,11 +28,18 @@
   let feedback = $state('');
   let active = true;
   let polling = false;
+  // The line under the collect bar follows the job this pane started (its
+  // progress, then its result) until something else is said there.
+  let following = false;
+  // The phone: the page went hidden while the job ran, so Android may have cut the network under it (task Z8).
+  let hiddenDuringJob = false;
   let refreshGeneration = 0;
   let subscribed = $derived(sources.filter((source) => source.subscribed && source.supported));
   // Public boards arrive through the signed feed (#177); the app collects only
   // Cybercampus, so only its pane has collect controls and job status.
   let collected = $derived(sources.some((source) => source.family === 'cybercampus'));
+  // A Rhythm 계정's server fetches 사이버캠퍼스 (its login is there): this device collects none of it.
+  let serverFetches = $state(false);
   let tree = $derived(nodes(null));
   let ungrouped = $derived(sources.filter((source) => !source.group));
   let supportedGroups = $derived(groups(ungrouped.filter((source) => source.supported)));
@@ -49,11 +57,20 @@
       void invoke<SyncStatus>('archive_status').then(async (next) => {
         if (!active || busy || loading) return;
         const changed = status?.running !== next.running;
+        const followed = following;
         status = next;
+        if (following && (next.running || changed) && next.message) feedback = next.message;
+        if (!next.running) following = false;
         if (next.running || changed) await refresh(false);
+        if (changed && !next.running) {
+          if (isAndroid && followed && hiddenDuringJob && sources.some((source) => source.family === 'cybercampus' && source.status === 'failed')) feedback = `${feedback} ${PHONE_IMPORT_BEHIND}`.trim();
+          hiddenDuringJob = false;
+        }
       }).catch((reason) => { if (active) error = archiveError(reason); }).finally(() => polling = false);
     }, 1000);
-    return () => { active = false; refreshGeneration++; window.clearInterval(timer); };
+    const seen = () => { if (document.hidden && status?.running) hiddenDuringJob = true; };
+    if (isAndroid) document.addEventListener('visibilitychange', seen);
+    return () => { active = false; refreshGeneration++; window.clearInterval(timer); document.removeEventListener('visibilitychange', seen); };
   });
 
   function groups(list: SourceInfo[]): [string, SourceInfo[]][] {
@@ -111,6 +128,7 @@
       catalog = next.sources;
       groupList = next.groups;
       const running = Boolean(status?.running);
+      following = false;
       feedback = source.family !== 'cybercampus' ? (subscribed ? `${source.name} 구독을 시작했습니다. 이 게시판 공지를 추천과 알림에 포함합니다.` : `${source.name} 구독을 해제했습니다. 받은 공지는 목록에 남고 추천과 알림에서만 빠집니다.`)
         : !subscribed ? `${source.name} 구독을 해제했습니다.${running ? ' 이 게시판의 가져오기만 멈춥니다.' : ''} 보관한 공지는 남습니다.`
         : running ? `${source.name} 구독을 시작했습니다. 지금 진행 중인 작업이 끝난 뒤 새로고침을 눌러야 수집합니다.`
@@ -131,6 +149,7 @@
       catalog = next.sources;
       groupList = next.groups;
       // Only public boards have groups.
+      following = false;
       feedback = !on ? `${node.group.name} 그룹을 껐습니다. 아래 게시판 공지는 추천과 알림에서 빠지며, 고른 게시판과 받은 공지는 그대로 남습니다.`
         : `${node.group.name} 그룹을 켰습니다. 전에 고른 게시판을 다시 구독합니다.`;
     } catch (reason) { if (active) error = archiveError(reason); }
@@ -144,6 +163,8 @@
     try {
       status = await invoke<SyncStatus>('archive_start', { sourceIds: ids, mode });
       feedback = status.message;
+      following = status.running;
+      hiddenDuringJob = false;
       await refresh(false);
     } catch (reason) { error = archiveError(reason); }
     finally { busy = false; }
@@ -158,13 +179,13 @@
   async function cancel() {
     busy = true;
     error = '';
-    try { status = await invoke<SyncStatus>('archive_cancel'); feedback = '중단을 요청했습니다. 이미 저장한 공지는 유지됩니다.'; }
+    try { status = await invoke<SyncStatus>('archive_cancel'); feedback = '중단을 요청했습니다. 이미 저장한 공지는 유지됩니다.'; following = false; }
     catch (reason) { error = archiveError(reason); }
     finally { busy = false; }
   }
 
   function runningLabel(value: SyncStatus) {
-    const labels: Record<string, string> = { refresh: '새로고침 준비 중', incremental: '새 소식 확인 중', historical: '이전 공지 가져오는 중', resource: '첨부 자료 내려받는 중', skipped: '가져오지 못한 공지 다시 확인 중', resources: '첨부 자료 모두 내려받는 중' };
+    const labels: Record<string, string> = { refresh: '새로고침 중', incremental: '새 소식 확인 중', historical: '이전 공지 가져오는 중', resource: '첨부 자료 내려받는 중', skipped: '가져오지 못한 공지 다시 확인 중', resources: '첨부 자료 모두 내려받는 중' };
     const boards = value.active.filter((board) => sources.some((item) => item.id === board.source_id));
     if (boards.length > 1) return `게시판 ${boards.length}개를 동시에 가져오는 중`;
     const board = boards[0];
@@ -185,7 +206,10 @@
 </script>
 
 <div class="source-manager" aria-label="정보원 관리" aria-busy={loading || busy}>
-  {#if collected}
+  <!-- The phone first says what device sync brings (PHASE6-PLAN §2.3): the tasks, not the course notices. -->
+  {#if isAndroid && extension === 'cybercampus' && serverFetches}<p class="phone-sync-first" id="cybercampus-sync-first">Rhythm 계정의 서버가 가져온 강의 공지와 과제·마감이 이 휴대폰에 옵니다. 첨부 파일은 공지를 열 때 서버에서 받습니다.</p>
+  {:else if isAndroid && extension === 'cybercampus'}<p class="phone-sync-first" id="cybercampus-sync-first">기기 동기화를 켰다면 데스크톱에서 가져온 과제와 마감이 이 휴대폰에도 옵니다. 강의 공지와 첨부 파일은 동기화하지 않으니, 휴대폰에서도 보려면 아래에 로그인을 저장하고 강좌를 구독한 뒤 새로고침합니다.</p>{/if}
+  {#if collected && !serverFetches}
   <div class="collect-bar">
     <button class="button small" disabled={locked || !subscribed.length} onclick={() => start('refresh')}>새로고침</button>
     <button class="button secondary small" disabled={locked || !subscribed.length} onclick={() => start('resources')}>자료 모두 내려받기</button>
@@ -195,6 +219,7 @@
     </span>
     {#if status?.running}<button class="text-button" disabled={busy} aria-label="가져오기 중단" onclick={cancel}>중단</button>{/if}
   </div>
+  {#if isAndroid && status?.running}<p class="footnote" id="cybercampus-keep-open">{PHONE_IMPORT_KEEP_OPEN}</p>{/if}
   {/if}
   {#if error}<p class="archive-error" role="alert">{error}</p>{/if}
   <p class="archive-feedback" role="status">{feedback}</p>
@@ -214,7 +239,7 @@
       {#if alert}<span class="sr-only" id={`board-alert-${source.id}`}>{alert}</span>{/if}
       {#if source.supported && !own}
         <button class="board-info" popovertarget={`board-${source.id}`} aria-label={`${organization} ${source.name} 상태`}><Icon name="info" size={15} /></button>
-        <Popover id={`board-${source.id}`} label={`${source.name} 상태`} wide>
+        <Popover sheet={isAndroid} id={`board-${source.id}`} label={`${source.name} 상태`} wide>
           <p class="popover-title">{source.name}</p>
           {#if source.feed}
             <p>{feedLabel(source.feed)}</p>
@@ -224,7 +249,7 @@
         </Popover>
       {:else if source.supported}
         <button class="board-info" popovertarget={`board-${source.id}`} aria-label={`${organization} ${source.name} 상태`}><Icon name="info" size={15} /></button>
-        <Popover id={`board-${source.id}`} label={`${source.name} 상태`} wide>
+        <Popover sheet={isAndroid} id={`board-${source.id}`} label={`${source.name} 상태`} wide>
           <p class="popover-title">{source.name}</p>
           <p>{sourceStatus(source.status)} · {historyLabel(source)}</p>
           <dl class="popover-facts"><div><dt>마지막 시도</dt><dd>{archiveDate(source.last_attempt, clock.format)}</dd></div><div><dt>마지막 성공</dt><dd>{archiveDate(source.last_success, clock.format)}</dd></div>
@@ -277,7 +302,7 @@
   {#each supportedGroups as [organization, members] (organization)}
     <h3 class="settings-group-title">{organizationLabel(organization)}</h3>
     <ul class="board-grid" aria-label={organization}>{#each members as source (source.id)}{@render tile(source, organization)}{/each}</ul>
-    {#if members.some((source) => source.family === 'cybercampus')}<CybercampusSettings {locked} />{/if}
+    {#if members.some((source) => source.family === 'cybercampus')}<CybercampusSettings {locked} onserver={(on) => { serverFetches = on; }} />{/if}
   {/each}
 
   {#if unsupportedCount}
@@ -291,3 +316,7 @@
     </details>
   {/if}
 </div>
+
+<style>
+  .phone-sync-first { margin: 0 4px 4px; color: var(--secondary); font-size: 14px; line-height: 1.6; word-break: keep-all; }
+</style>

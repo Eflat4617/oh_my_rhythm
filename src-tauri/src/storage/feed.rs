@@ -219,6 +219,7 @@ impl Store {
         if applied.removed > 0 {
             self.recompute_learned()?;
         }
+        self.trim_wal();
         Ok(applied)
     }
 }
@@ -464,6 +465,9 @@ fn upsert(
                     "INSERT OR IGNORE INTO document_state(document_id,is_read) VALUES(?1,?2)",
                     params![id, quiet || notice.historical],
                 )
+                .map_err(|e| e.to_string())?;
+            // What another device did with this notice before it got here.
+            crate::device_sync::records::notice_arrived(connection, id)
                 .map_err(|e| e.to_string())?;
             id
         }

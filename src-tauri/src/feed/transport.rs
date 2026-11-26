@@ -54,6 +54,13 @@ impl Base {
         }
     }
 
+    /// The development feed's base on this machine's loopback (`check.rs`, debug builds only):
+    /// plain HTTP to 127.0.0.1, which [`Base::parse`] never takes.
+    #[cfg(debug_assertions)]
+    pub(crate) fn loopback(port: u16) -> Self {
+        Self(Url::parse(&format!("http://127.0.0.1:{port}/")).expect("a loopback base is valid"))
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -147,6 +154,17 @@ async fn fetch(url: &Url, limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>, Fe
         .user_agent(concat!("Rhythm/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| FetchError::Failed("공지 피드 HTTPS 연결을 준비하지 못했습니다.".into()))?;
+    receive(&client, url, limit, cancel).await
+}
+
+/// One GET's answer with `client`: a success status, no content encoding, at most `limit`
+/// bytes, read in chunks until `cancel`.
+pub(crate) async fn receive(
+    client: &reqwest::Client,
+    url: &Url,
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, FetchError> {
     let mut response = client
         .get(url.clone())
         .header(header::ACCEPT_ENCODING, "identity")

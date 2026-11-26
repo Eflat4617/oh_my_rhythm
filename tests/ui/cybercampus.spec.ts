@@ -45,7 +45,7 @@ test('Cybercampus collects only on request, reports each step, cancels and downl
   const starts = () => page.evaluate(() => (window as any).__fixture.calls.filter((call: any) => call.command === 'archive_start').map((call: any) => call.args));
   await page.getByRole('button', { name: '새로고침', exact: true }).click();
   await expect.poll(starts).toEqual([{ sourceIds: ['cybercampus'], mode: 'refresh' }]);
-  await expect(page.locator('.collect-status')).toContainText('새로고침 준비 중');
+  await expect(page.locator('.collect-status')).toContainText('새로고침 중');
   // The one job reports each step, so the label follows new notices into the backlog.
   await syncMode(page, 'incremental');
   await expect(page.locator('.collect-status')).toContainText('새 소식 확인 중');
@@ -59,7 +59,12 @@ test('Cybercampus collects only on request, reports each step, cancels and downl
   await page.getByRole('dialog', { name: '강의 공지 상태', exact: true }).getByRole('button', { name: '새로고침', exact: true }).click();
   await expect.poll(starts).toEqual([{ sourceIds: ['cybercampus'], mode: 'refresh' }, { sourceIds: ['cybercampus'], mode: 'refresh' }]);
   await page.keyboard.press('Escape');
+  // The line under the bar follows the job: each step it reports, then its result.
+  const feedback = page.locator('.source-manager > .archive-feedback');
+  await syncMode(page, 'refresh', 1, '자료구조실습 강좌를 확인하고 있습니다. (1/1)');
+  await expect(feedback).toHaveText('자료구조실습 강좌를 확인하고 있습니다. (1/1)');
   await page.evaluate(() => (window as any).__fixture.completeSync());
+  await expect(feedback).toHaveText('가져오기를 마쳤습니다.');
   await expect(page.getByRole('button', { name: '자료 모두 내려받기', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: '자료 모두 내려받기', exact: true }).click();
   await expect.poll(starts).toEqual([{ sourceIds: ['cybercampus'], mode: 'refresh' }, { sourceIds: ['cybercampus'], mode: 'refresh' }, { sourceIds: ['cybercampus'], mode: 'resources' }]);

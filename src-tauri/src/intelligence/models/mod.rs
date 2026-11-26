@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufReader, Read, Seek},
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -21,14 +21,21 @@ mod catalog;
 mod download;
 mod gguf;
 mod hardware;
+// `statvfs` instead of a `df` child process on Android; tested on the Linux host.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod hardware_android;
+#[cfg(target_os = "linux")]
+mod hardware_linux;
 mod transport;
 use catalog::*;
 pub use catalog::{catalog, CatalogEntry};
 use download::*;
 pub use gguf::verify_file;
 pub(crate) use hardware::available_space;
+#[cfg(feature = "app")]
+pub use hardware::refresh_disk_space;
 use hardware::*;
-pub use hardware::{hardware, refresh_disk_space, Hardware};
+pub use hardware::{hardware, Hardware};
 use transport::*;
 
 fn with_store<T>(

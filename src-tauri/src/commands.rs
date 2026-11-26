@@ -1,5 +1,5 @@
 //! Tauri commands for settings, onboarding, lifecycle preferences, extensions and
-//! the calendar. Startup and shared state stay in `main.rs`.
+//! the calendar. Startup and shared state stay in `lib.rs`.
 use crate::{
     archive::sync::with_store as locked,
     core,
@@ -10,7 +10,7 @@ use crate::{
         proactive::ProactiveSettings,
         Settings, StorageInfo,
     },
-    AppState,
+    storage_error, AppState,
 };
 use serde::Serialize;
 use tauri::Emitter;
@@ -22,10 +22,6 @@ pub struct Snapshot {
     storage: StorageInfo,
     proactive: ProactiveSettings,
     onboarding_completed: bool,
-}
-pub(crate) fn storage_error(error: String) -> String {
-    eprintln!("Storage: {error}");
-    "로컬 데이터를 읽거나 저장하지 못했습니다. 저장 공간과 파일 권한을 확인해 주세요.".into()
 }
 
 fn snapshot(state: &AppState) -> Result<Snapshot, String> {
@@ -41,11 +37,13 @@ fn snapshot(state: &AppState) -> Result<Snapshot, String> {
         onboarding_completed: store.onboarding_completed().map_err(storage_error)?,
     })
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn get_snapshot(state: tauri::State<'_, AppState>) -> Result<Snapshot, String> {
     let _lease = state.operation_gate.shared().await?;
     snapshot(&state)
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn save_settings(
     app: tauri::AppHandle,
@@ -70,6 +68,7 @@ pub async fn save_settings(
 }
 /// Ends the first-run setup flow. A rerun from Settings ends the same way, so
 /// completion is never cleared.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn complete_onboarding(state: tauri::State<'_, AppState>) -> Result<Snapshot, String> {
     let _lease = state.operation_gate.shared().await?;
@@ -132,10 +131,11 @@ fn read_lifecycle_status(
                 None
             }
         },
-        tray_available: state.tray_available,
+        tray_available: core::lifecycle::tray_usable(state.tray_available),
     })
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn lifecycle_status(
     app: tauri::AppHandle,
@@ -145,6 +145,7 @@ pub async fn lifecycle_status(
     read_lifecycle_status(&app, state.inner())
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn lifecycle_set_close_to_background(
     app: tauri::AppHandle,
@@ -152,7 +153,7 @@ pub async fn lifecycle_set_close_to_background(
     enabled: bool,
 ) -> Result<LifecycleStatus, String> {
     let _lease = state.operation_gate.shared().await?;
-    if enabled && !state.tray_available {
+    if enabled && !core::lifecycle::tray_usable(state.tray_available) {
         return Err(
             "시스템 트레이를 사용할 수 없어 창을 닫을 때 백그라운드로 전환할 수 없습니다.".into(),
         );
@@ -163,6 +164,7 @@ pub async fn lifecycle_set_close_to_background(
     read_lifecycle_status(&app, state.inner())
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn lifecycle_set_start_hidden(
     app: tauri::AppHandle,
@@ -174,6 +176,7 @@ pub async fn lifecycle_set_start_hidden(
     read_lifecycle_status(&app, state.inner())
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn lifecycle_set_launch_at_login(
     app: tauri::AppHandle,
@@ -231,6 +234,7 @@ fn set_launch_at_login(
     }
     Ok(())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn set_extension(
     app: tauri::AppHandle,
@@ -272,6 +276,14 @@ pub async fn set_extension(
             // The classifier sees the extension off on its next pass and
             // stops its process; wake it instead of waiting for the timer.
             extensions::AI => state.classifier.wake(),
+            // `Registry::set` aborted the AI runs; let them record that.
+            extensions::ASSISTANT | extensions::PLANNER => {
+                state
+                    .assistant
+                    .runs()
+                    .wait_idle(crate::assistant::runs::CANCEL_SETTLE_WAIT)
+                    .await;
+            }
             _ => {}
         }
         view_result?;
@@ -350,6 +362,7 @@ pub(crate) async fn finish_studium_disable(
     }
     Ok(())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_todos(
     state: tauri::State<'_, AppState>,
@@ -361,6 +374,7 @@ pub async fn calendar_todos(
 }
 /// Dates found in notice text for the calendar range: saved notices' dates, plus
 /// every notice's deadlines when the user turned that on.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_notice_dates(
     state: tauri::State<'_, AppState>,
@@ -370,6 +384,7 @@ pub async fn calendar_notice_dates(
     let _lease = state.operation_gate.shared().await?;
     locked(&state.store, |s| s.calendar_notice_dates(&from, &to))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_set_all_deadlines(
     state: tauri::State<'_, AppState>,
@@ -378,6 +393,7 @@ pub async fn calendar_set_all_deadlines(
     let _lease = state.operation_gate.shared().await?;
     locked(&state.store, |s| s.set_calendar_all_deadlines(enabled))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn notice_dates(
     state: tauri::State<'_, AppState>,
@@ -386,6 +402,7 @@ pub async fn notice_dates(
     let _lease = state.operation_gate.shared().await?;
     locked(&state.store, |s| s.notice_dates(document_id))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_create_todo(
     state: tauri::State<'_, AppState>,
@@ -394,29 +411,32 @@ pub async fn calendar_create_todo(
     let _lease = state.operation_gate.shared().await?;
     locked(&state.store, |s| s.calendar_create_todo(&todo))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_update_todo(
     state: tauri::State<'_, AppState>,
-    id: i64,
+    id: String,
     todo: TodoInput,
 ) -> Result<CalendarTodo, String> {
     let _lease = state.operation_gate.shared().await?;
-    locked(&state.store, |s| s.calendar_update_todo(id, &todo))
+    locked(&state.store, |s| s.calendar_update_todo(&id, &todo))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_set_todo_done(
     state: tauri::State<'_, AppState>,
-    id: i64,
+    id: String,
     done: bool,
 ) -> Result<CalendarTodo, String> {
     let _lease = state.operation_gate.shared().await?;
-    locked(&state.store, |s| s.calendar_set_todo_done(id, done))
+    locked(&state.store, |s| s.calendar_set_todo_done(&id, done))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn calendar_delete_todo(
     state: tauri::State<'_, AppState>,
-    id: i64,
+    id: String,
 ) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
-    locked(&state.store, |s| s.calendar_delete_todo(id))
+    locked(&state.store, |s| s.calendar_delete_todo(&id))
 }

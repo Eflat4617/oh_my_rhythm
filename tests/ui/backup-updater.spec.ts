@@ -100,12 +100,13 @@ test('unconfigured updater shows manual update guidance instead of a failing che
   await expect(updater).toContainText('Rhythm을 완전히 종료합니다.');
   await expect(updater).toContainText('shasum -a 256');
   await expect(updater).toContainText('github.com/Hiyabye/Rhythm');
+  await expect(updater).toContainText('원본 Rhythm의 릴리스는 데이터 폴더가 다른 별도 앱이라 이 앱을 업데이트하지 않습니다.');
   await expect(updater).toContainText('Apple 공증을 받지 않았습니다');
   await expect(updater).not.toContainText('공증된');
   await expect(updater).toContainText('공지, 설정, AI 모델은 앱과 별도로 저장되어 앱을 바꿔도 지워지지 않습니다.');
   await expect(updater.getByRole('button', { name: '업데이트 확인', exact: true })).toHaveCount(0);
   await expect(updater.getByRole('alert')).toHaveCount(0);
-  await expect(updater).toContainText('2.1.0');
+  await expect(updater).toContainText('3.0.0-alpha.0');
   expect(await callCount(page, 'updater_configured')).toBe(1);
   expect(await callCount(page, 'updater_check')).toBe(0);
 });

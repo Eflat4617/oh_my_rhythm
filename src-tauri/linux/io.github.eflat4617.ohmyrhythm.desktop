@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Rhythm
+GenericName=학교 공지와 계획
+Comment=서강대 공지, 사이버캠퍼스, 캘린더와 계획을 한곳에서 봅니다
+Keywords=서강대;공지;사이버캠퍼스;캘린더;계획;할 일;열람실;Sogang;
+Exec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories=Office;Calendar;
+StartupNotify=true
+StartupWMClass={{exec}}
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true

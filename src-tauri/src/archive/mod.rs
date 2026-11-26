@@ -5,6 +5,7 @@ pub(crate) use rhythm_sources::{catalog, dates, parser, pdf, selector, tls, tran
 #[cfg(windows)]
 mod windows_reveal;
 
+#[cfg(feature = "app")]
 use crate::AppState;
 use base64::Engine;
 use model::*;
@@ -14,7 +15,9 @@ use std::sync::{
     Arc,
 };
 use sync::with_store;
-use tauri::{Manager, State};
+#[cfg(feature = "app")]
+use tauri::State;
+#[cfg(feature = "app")]
 use url::Url;
 
 pub fn definitions() -> Vec<SourceDefinition> {
@@ -47,11 +50,13 @@ pub fn client() -> Result<Client, String> {
     ))
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_sources(state: State<'_, AppState>) -> Result<Vec<SourceInfo>, String> {
     let _lease = state.operation_gate.shared().await?;
     with_store(&state.store, |s| s.sources())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_subscribe(
     state: State<'_, AppState>,
@@ -75,12 +80,14 @@ pub async fn archive_subscribe(
         })
     })
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_source_groups(state: State<'_, AppState>) -> Result<Vec<SourceGroup>, String> {
     let _lease = state.operation_gate.shared().await?;
     with_store(&state.store, |s| s.source_groups())
 }
 /// Turns a settings group of public boards on or off.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_set_group(
     state: State<'_, AppState>,
@@ -99,11 +106,13 @@ pub async fn archive_set_group(
         })
     })
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_summary(state: State<'_, AppState>) -> Result<ArchiveSummary, String> {
     let _lease = state.operation_gate.shared().await?;
     with_store(&state.store, |s| s.archive_summary())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_query(
     state: State<'_, AppState>,
@@ -118,6 +127,7 @@ pub async fn archive_query(
 /// Relevance-ordered search. When the local embedding model can embed the
 /// query, notices with a similar meaning join the text matches; otherwise the
 /// ranking is text-only. The query never leaves the device.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_ranked_query(
     state: State<'_, AppState>,
@@ -140,6 +150,7 @@ pub async fn archive_ranked_query(
     .await
     .map_err(|_| "로컬 검색 작업을 완료하지 못했습니다.")?
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_document(
     state: State<'_, AppState>,
@@ -152,6 +163,7 @@ pub async fn archive_document(
 /// Fetches the body of an opened feed notice from the school; the reader
 /// shows the feed's excerpt meanwhile. Returns whether the school's text
 /// differs from the revision the feed described.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_fetch_body(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
     let _lease = state.operation_gate.shared().await?;
@@ -163,15 +175,25 @@ pub async fn archive_fetch_body(state: State<'_, AppState>, id: i64) -> Result<b
 }
 /// Downloads the images and attachments of an opened notice that were not
 /// tried yet. The reader calls it once the body is here and reloads after.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_fetch_resources(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
+    // A course notice a Rhythm 계정's server fetched: its files come from
+    // the server (`cybercampus/server.rs`).
+    if cybercampus::server::Here::of(&state)
+        .download_waiting(id, &std::sync::atomic::AtomicBool::new(false))
+        .await?
+    {
+        return Ok(());
+    }
     state
         .archive
         .bodies
         .resources(&state.store, &state.data_root, &state.network, id)
         .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_state(
     state: State<'_, AppState>,
@@ -182,17 +204,20 @@ pub async fn archive_state(
     let _lease = state.operation_gate.shared().await?;
     with_store(&state.store, |s| s.set_document_state(id, is_read, saved))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_trash(state: State<'_, AppState>, ids: Vec<i64>) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
     with_store(&state.store, |s| s.trash_documents(&ids))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_restore(state: State<'_, AppState>, ids: Vec<i64>) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
     with_store(&state.store, |s| s.restore_documents(&ids))
 }
 /// Permanently deletes the given trashed notices, or all of 휴지통 without `ids`.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_purge(
     state: State<'_, AppState>,
@@ -209,13 +234,11 @@ pub async fn archive_purge(
 /// Moves old notices to 휴지통 at launch and then hourly while the app is open,
 /// so a notice that crosses the chosen age moves without a sync or a settings
 /// change. Sync jobs and saving settings also run it.
-pub async fn run_auto_trash(app: tauri::AppHandle, shutdown: Arc<AtomicBool>) {
+pub async fn run_auto_trash(core: Arc<crate::Core>, shutdown: Arc<AtomicBool>) {
     while !shutdown.load(Ordering::Acquire) {
-        if let Some(state) = app.try_state::<AppState>() {
-            if let Ok(_lease) = state.operation_gate.shared().await {
-                if let Err(error) = with_store(&state.store, |s| s.auto_trash_old()) {
-                    eprintln!("Archive: 오래된 공지를 휴지통으로 옮기지 못했습니다: {error}");
-                }
+        if let Ok(_lease) = core.operation_gate.shared().await {
+            if let Err(error) = with_store(&core.store, |s| s.auto_trash_old()) {
+                eprintln!("Archive: 오래된 공지를 휴지통으로 옮기지 못했습니다: {error}");
             }
         }
         tokio::time::sleep(AUTO_TRASH_WAKE).await;
@@ -227,15 +250,12 @@ const AUTO_TRASH_WAKE: std::time::Duration = std::time::Duration::from_secs(60 *
 /// older extractor, once per launch. New and changed notices are extracted when
 /// they are written. Batches release the store between them so commands and
 /// sync are not held up.
-pub async fn run_notice_dates(app: tauri::AppHandle, shutdown: Arc<AtomicBool>) {
+pub async fn run_notice_dates(core: Arc<crate::Core>, shutdown: Arc<AtomicBool>) {
     while !shutdown.load(Ordering::Acquire) {
-        let Some(state) = app.try_state::<AppState>() else {
+        let Ok(lease) = core.operation_gate.shared().await else {
             return;
         };
-        let Ok(lease) = state.operation_gate.shared().await else {
-            return;
-        };
-        match with_store(&state.store, |s| s.refresh_notice_dates(NOTICE_DATES_BATCH)) {
+        match with_store(&core.store, |s| s.refresh_notice_dates(NOTICE_DATES_BATCH)) {
             Ok(0) => return,
             Ok(_) => {}
             Err(error) => {
@@ -248,6 +268,7 @@ pub async fn run_notice_dates(app: tauri::AppHandle, shutdown: Arc<AtomicBool>) 
     }
 }
 const NOTICE_DATES_BATCH: i64 = 200;
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_start(
     state: State<'_, AppState>,
@@ -268,23 +289,42 @@ pub async fn archive_start(
         )
         .map(|(status, _)| status)
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_cancel(state: State<'_, AppState>) -> Result<SyncStatus, String> {
     let _lease = state.operation_gate.shared().await?;
     state.archive.cancel();
     state.archive.status()
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_status(state: State<'_, AppState>) -> Result<SyncStatus, String> {
     let _lease = state.operation_gate.shared().await?;
     state.archive.status()
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_retry_resource(
     state: State<'_, AppState>,
     id: i64,
 ) -> Result<SyncStatus, String> {
     let lease = state.operation_gate.shared().await?;
+    // A file of a course notice the account's server fetched comes from the
+    // server, as opening the notice gets it.
+    let resource = with_store(&state.store, |s| s.resource(id))?;
+    if cybercampus::server::on_server(&resource) {
+        let total = std::sync::atomic::AtomicU64::new(0);
+        cybercampus::server::Here::of(&state)
+            .download(
+                &resource,
+                &std::sync::atomic::AtomicBool::new(false),
+                &total,
+            )
+            .await?;
+        let mut status = state.archive.status()?;
+        status.message = "서버에서 첨부 자료를 받았습니다.".into();
+        return Ok(status);
+    }
     state.archive.retry_admitted(
         state.store.clone(),
         state.data_root.clone(),
@@ -293,6 +333,7 @@ pub async fn archive_retry_resource(
         lease,
     )
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_resource_image(state: State<'_, AppState>, id: i64) -> Result<String, String> {
     let _lease = state.operation_gate.shared().await?;
@@ -311,6 +352,7 @@ fn image_data_uri(bytes: &[u8]) -> Result<String, String> {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_reveal_resource(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
@@ -340,6 +382,7 @@ pub async fn archive_reveal_resource(state: State<'_, AppState>, id: i64) -> Res
     )
     .map_err(|_| "저장 폴더를 열지 못했습니다. 데이터 저장 위치를 확인해 주세요.".into())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn archive_open_original(url: String) -> Result<(), String> {
     let parsed = Url::parse(&url).map_err(|_| "외부 링크 주소가 올바르지 않습니다.")?;
@@ -351,6 +394,10 @@ pub async fn archive_open_original(url: String) -> Result<(), String> {
     {
         return Err("HTTP 또는 HTTPS 외부 링크만 열 수 있습니다.".into());
     }
+    // Android has no xdg-open: the browser opens through the bridge (`files_android.rs`).
+    #[cfg(target_os = "android")]
+    return crate::files_android::open_url(parsed.as_str()).await;
+    #[cfg(not(target_os = "android"))]
     tauri_plugin_opener::open_url(parsed.as_str(), None::<&str>)
         .map_err(|_| "기본 브라우저에서 외부 링크를 열지 못했습니다.".into())
 }

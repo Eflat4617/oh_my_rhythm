@@ -54,6 +54,18 @@ test('vendored notification cancellation tests run only in macOS CI', () => {
   assert.equal(workflow.match(/cargo test --locked -p mac-usernotifications --lib send::tests/g)?.length, 1);
 });
 
+test('the headless core is checked on Linux without Tauri', () => {
+  const workflow = read('.github/workflows/ci.yml');
+  const headless = workflow.split('\n  headless:\n')[1].split(/\n  [a-z-]+:\n/)[0];
+  assert.match(headless, /runs-on: ubuntu-24\.04/);
+  assert.match(headless, /if: needs\.changes\.outputs\.rust == 'true'/);
+  assert.match(headless, /run: cargo clippy --locked -p rhythm --no-default-features --features headless --all-targets -- -D warnings\n/);
+  assert.match(headless, /run: cargo test --locked -p rhythm --no-default-features --features headless\n/);
+  assert.match(headless, /! cargo tree --locked -p rhythm --no-default-features --features headless/);
+  // No frontend, no bundled llama.cpp: nothing of the app's windows.
+  assert.doesNotMatch(headless, /npm|stage-llama/);
+});
+
 test('release.yml is the only publishing workflow', () => {
   const workflows = readdirSync(new URL('../.github/workflows/', import.meta.url)).sort();
   assert.deepEqual(workflows, ['ci.yml', 'release.yml']);

@@ -105,7 +105,7 @@ export function checkEmbeddedKey(binary, publicKey) {
 }
 
 /** macOS only: the updater archive must hold exactly the arm64 app for `version` that trusts `publicKey`. */
-export function inspectBundle({ archive, version, publicKey, appName = 'Rhythm.app', identifier = 'io.github.hiyabye.rhythm' }) {
+export function inspectBundle({ archive, version, publicKey, appName = 'Rhythm.app', identifier = 'io.github.eflat4617.ohmyrhythm' }) {
   const work = mkdtempSync(join(tmpdir(), 'rhythm-updater-bundle-'));
   try {
     execFileSync('tar', ['-xzf', archive, '-C', work]);

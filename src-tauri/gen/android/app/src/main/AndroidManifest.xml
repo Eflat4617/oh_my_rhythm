@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- OS notifications (PHASE6-PLAN §2.4): asked for only when the person
+         presses 권한 요청 (Android 13+). Reminders are exact alarms: a
+         directly installed calendar app may hold USE_EXACT_ALARM (Android 13+);
+         Android 12 grants SCHEDULE_EXACT_ALARM unless the person revokes it.
+         The notification plugin's own manifest adds RECEIVE_BOOT_COMPLETED and
+         WAKE_LOCK for restoring them after a reboot. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <!-- 백그라운드 계속 실행 (PHASE6-PLAN §2.4, B33), off until the person
+         turns it on: a foreground service of type dataSync (Android 14+
+         names the type and asks for its own permission), and a partial wake
+         lock for the loop's turn after each quarter-hourly wake. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Android backup and device transfer carry none of the app's files:
+         allowBackup for Android 11 and earlier, the extraction rules for 12
+         and later (PHASE6-PLAN §2.3, DECISIONS D60). -->
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="${appLabel}"
+        android:theme="@style/Theme.rhythm"
+        android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- One activity in one process: the phone's single instance. It takes
+             configuration changes itself, so the WebView and the page in it live
+             on through a turn, dark mode, the font size, the navigation mode (an
+             overlay: assetsPaths) and the rest; a relaunch reloads the page on
+             오늘. Not the display size (density): a WebView that lives on keeps
+             its old layout scale while it reports the new one (docs/ANDROID.md
+             "Configuration changes"). -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|fontScale|assetsPaths|navigation|touchscreen|mcc|mnc|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
+            android:launchMode="singleTask"
+            android:label="${appLabel}"
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Started only from the app in front (its switch, coming to the
+             front), never at boot or from the background; Android 15+ stops it
+             after six hours in the background in a day. Not exported. -->
+        <service
+            android:name=".BackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name=".BackgroundWake"
+            android:exported="false" />
+
+        <provider
+          android:name="androidx.core.content.FileProvider"
+          android:authorities="${applicationId}.fileprovider"
+          android:exported="false"
+          android:grantUriPermissions="true">
+          <meta-data
+            android:name="android.support.FILE_PROVIDER_PATHS"
+            android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

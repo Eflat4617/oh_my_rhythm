@@ -8,7 +8,9 @@ const deadline: CybercampusTask = { course_key: 'A1', course_name: '자료구조
   opens_at: null, due_at: '2026-10-26T23:59', late_due_at: null, status: null, submitted_at: null, pending: true, updated_at: '2026-10-20T00:00:00Z' };
 const noticeDate = (overrides: Partial<NoticeDate & { saved: boolean }>): NoticeDate & { saved?: boolean } => ({
   document_id: 1, ordinal: 0, title: '한국어 공지 01', day: '2026-10-30', time: '18:00', end_day: null, end_time: null, label: '신청 마감', kind: 'deadline', ...overrides });
-const todo = (overrides: Partial<CalendarTodo>): CalendarTodo => ({ id: 1, title: '장학금 서류', day: '2026-10-25', time: null, memo: '', done: false, document_id: null, reminder_minutes: null, ...overrides });
+// Todos are planner tasks; their ids are the tasks' UUIDv7s.
+const todoId = (n: number) => `01937000-0000-7000-8000-${n.toString(16).padStart(12, '0')}`;
+const todo = (overrides: Partial<CalendarTodo>): CalendarTodo => ({ id: todoId(1), title: '장학금 서류', day: '2026-10-25', time: null, memo: '', done: false, document_id: null, reminder_minutes: null, ...overrides });
 
 async function openCalendar(page: Page) {
   await page.getByRole('navigation', { name: '기본 탐색', exact: true }).getByRole('button', { name: '캘린더' }).click();
@@ -69,6 +71,12 @@ test('todos are added, completed, moved and deleted from the selected day', asyn
   await moved.getByRole('button', { name: '보고서 제출 삭제' }).click();
   await expect(moved.getByRole('status')).toHaveText('할 일을 삭제했습니다.');
   await expect(moved).toContainText('일정 없음');
+  // Completing, moving and deleting name the todo by the task id it was created with.
+  const ids = await page.evaluate(() => (window as any).__fixture.calls
+    .filter((call: any) => ['calendar_set_todo_done', 'calendar_update_todo', 'calendar_delete_todo'].includes(call.command))
+    .map((call: any) => call.args.id));
+  expect(ids).toHaveLength(3);
+  expect(ids.every((id: unknown) => typeof id === 'string' && id === ids[0])).toBe(true);
 });
 
 test('the 24-hour setting shows and edits todo times without 오전/오후', async ({ page }) => {
@@ -185,7 +193,7 @@ test('a todo reminder offers choices that fit its time and is saved with it', as
 });
 
 test('a clicked reminder opens the calendar on the todo day, also before the window listened', async ({ page }) => {
-  await mockDesktop(page, { pendingReminderDay: '2026-11-03', calendarTodos: [todo({ id: 4, day: '2026-11-03', time: '10:00', title: '면담', reminder_minutes: 30 })] });
+  await mockDesktop(page, { pendingReminderDay: '2026-11-03', calendarTodos: [todo({ id: todoId(4), day: '2026-11-03', time: '10:00', title: '면담', reminder_minutes: 30 })] });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '2026년 11월' })).toBeVisible();
   const day = page.getByRole('region', { name: /11월 3일 화요일/ });
@@ -198,7 +206,7 @@ test('a clicked reminder opens the calendar on the todo day, also before the win
 
 test('export saves todos and open deadlines to a chosen .ics file', async ({ page }) => {
   await mockDesktop(page, { sourceList: [board], cybercampusId: '20990001', cybercampusTasks: [deadline],
-    calendarTodos: [todo({}), todo({ id: 2, title: '끝낸 일', done: true })] });
+    calendarTodos: [todo({}), todo({ id: todoId(2), title: '끝낸 일', done: true })] });
   await page.goto('/');
   await openCalendar(page);
   await page.getByRole('button', { name: '내보내기' }).click();
@@ -251,7 +259,7 @@ test('every notice\'s deadlines are added only after the user turns them on', as
 });
 
 test('the week pane shows open todos and opens the calendar on their day', async ({ page }) => {
-  await mockDesktop(page, { calendarTodos: [todo({}), todo({ id: 2, title: '끝낸 일', done: true }), todo({ id: 3, title: '다음 주 일', day: '2026-11-03' })] });
+  await mockDesktop(page, { calendarTodos: [todo({}), todo({ id: todoId(2), title: '끝낸 일', done: true }), todo({ id: todoId(3), title: '다음 주 일', day: '2026-11-03' })] });
   await page.goto('/');
   const week = page.getByRole('complementary', { name: '앞으로 7일', exact: true });
   await expect(week.locator('.event-todo')).toHaveCount(1);
@@ -261,6 +269,20 @@ test('the week pane shows open todos and opens the calendar on their day', async
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('캘린더');
   await expect(page.getByRole('region', { name: /10월 25일 일요일/ })).toContainText('장학금 서류');
   await expect(page.locator('[data-day="2026-10-25"]')).toHaveAttribute('tabindex', '0');
+});
+
+test('a day with many todos shows three and leads to the calendar for the rest', async ({ page }) => {
+  const titles = ['서류 1', '서류 2', '서류 3', '서류 4', '서류 5'];
+  await mockDesktop(page, { calendarTodos: titles.map((title, index) => todo({ id: todoId(index + 1), title, day: '2026-10-25' })) });
+  await page.goto('/');
+  const week = page.getByRole('complementary', { name: '앞으로 7일', exact: true });
+  const day = week.locator('.week-day').nth(1);
+  // Todos come before the day's notices, so a plan's many tasks cannot push those out of view.
+  await expect(day.locator('.event-todo .event-title')).toHaveText(['할 일 서류 1', '할 일 서류 2', '할 일 서류 3']);
+  const more = day.getByRole('button', { name: '할 일 외 2건 · 캘린더에서 모두 보기', exact: true });
+  await more.click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('캘린더');
+  await expect(page.getByRole('region', { name: /10월 25일 일요일/ }).locator('.todo-title')).toHaveText(titles);
 });
 
 test('turning the calendar off hides its page and the todos in the week', async ({ page }) => {

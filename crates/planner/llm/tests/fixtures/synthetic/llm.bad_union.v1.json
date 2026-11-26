@@ -1,0 +1,12 @@
+{
+  "$id": "llm.bad_union.v1",
+  "type": "object",
+  "properties": {
+    "a": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

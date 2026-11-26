@@ -17,7 +17,7 @@ EXISTS(SELECT 1 FROM feed_boards b WHERE b.source_id=sources.id),\
 (SELECT history_complete FROM feed_boards b WHERE b.source_id=sources.id)";
 macro_rules! item_columns {
     ($snippet:literal) => {
-        concat!("d.id,d.source_id,", source_label!(), ",d.title,d.author,d.category,d.published_at,d.collected_at,COALESCE(u.is_read,0),COALESCE(u.saved,0),d.historical,", $snippet, ",CASE WHEN EXISTS(SELECT 1 FROM resources a WHERE a.document_id=d.id AND a.revision_id=(SELECT MAX(r.id) FROM document_revisions r WHERE r.document_id=d.id) AND a.status<>'downloaded') THEN 'missing_resources' ELSE 'archived' END,EXISTS(SELECT 1 FROM trashed_documents t WHERE t.document_id=d.id)")
+        concat!("d.id,d.source_id,", source_label!(), ",d.title,d.author,d.category,d.published_at,d.collected_at,COALESCE(u.is_read,0),COALESCE(u.saved,0),d.historical,", $snippet, ",CASE WHEN EXISTS(SELECT 1 FROM resources a WHERE a.document_id=d.id AND a.revision_id=(SELECT MAX(r.id) FROM document_revisions r WHERE r.document_id=d.id) AND a.status<>'downloaded') THEN 'missing_resources' ELSE 'archived' END,EXISTS(SELECT 1 FROM trashed_documents t WHERE t.document_id=d.id),d.external_id")
     };
 }
 /// The snippet column is the whole body, which `excerpt` narrows around a match.
@@ -69,6 +69,43 @@ fn reconcile_groups(
         )
         .map_err(|e| e.to_string())?;
     Ok(changed)
+}
+
+/// Records whether the person chose board `id` and moves its subscription
+/// with it, for a choice made on another device (device sync): an ungrouped
+/// board is subscribed when chosen and supported, as `Store::subscribe` does,
+/// and a grouped one also needs its groups on (`reconcile_groups`), where
+/// `subscribe` would refuse a board under a group turned off here.
+pub(crate) fn select_board(
+    connection: &rusqlite::Connection,
+    id: &str,
+    selected: bool,
+) -> Result<(), String> {
+    connection
+        .execute(
+            "UPDATE sources SET selected=?2,
+               subscribed=CASE WHEN group_id IS NULL THEN ?2 AND supported ELSE subscribed END
+             WHERE id=?1",
+            params![id, selected],
+        )
+        .map_err(|e| e.to_string())?;
+    reconcile_groups(connection, None).map(drop)
+}
+
+/// Turns a group on or off with its boards' subscriptions, as
+/// `Store::set_source_group` does, for a choice made on another device.
+pub(crate) fn enable_board_group(
+    connection: &rusqlite::Connection,
+    id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    connection
+        .execute(
+            "UPDATE source_groups SET enabled=?2 WHERE id=?1",
+            params![id, enabled],
+        )
+        .map_err(|e| e.to_string())?;
+    reconcile_groups(connection, Some(id)).map(drop)
 }
 
 fn source_row(row: &Row<'_>) -> rusqlite::Result<SourceInfo> {
@@ -129,6 +166,7 @@ fn item_row(row: &Row<'_>) -> rusqlite::Result<DocumentItem> {
         snippet: row.get(11)?,
         content_status: row.get(12)?,
         trashed: row.get(13)?,
+        external_id: row.get(14)?,
     })
 }
 fn resource_row(row: &Row<'_>) -> rusqlite::Result<ResourceRecord> {
@@ -172,7 +210,7 @@ fn require_changed(changed: usize) -> Result<(), String> {
     }
 }
 /// The bounds a fetched article must stay within before it is archived.
-pub(super) fn check_article(source_id: &str, article: &ArticleInput) -> Result<(), String> {
+pub(crate) fn check_article(source_id: &str, article: &ArticleInput) -> Result<(), String> {
     let empty_body = article.body_text.trim().is_empty() && article.body_html.trim().is_empty();
     let invalid_unsupported_body = article.unsupported_body
         && (crate::archive::parser::main_board(source_id).is_none()
@@ -360,6 +398,8 @@ impl Store {
                 .map_err(|e| e.to_string())?;
         }
         reconcile_groups(&transaction, None)?;
+        // Boards and groups another device chose before this build knew them.
+        crate::device_sync::records::catalog_changed(&transaction).map_err(|e| e.to_string())?;
         transaction.commit().map_err(|e| e.to_string())?;
         self.sources()
     }
@@ -616,6 +656,25 @@ impl Store {
             .optional()
             .map_err(|e| e.to_string())
     }
+    /// The notice of `(source, external)` outside 휴지통, if this device has it:
+    /// what a tapped server push about it opens (F2a).
+    #[cfg(feature = "app")]
+    pub(crate) fn live_document_id(
+        &self,
+        source: &str,
+        external: &str,
+    ) -> Result<Option<i64>, String> {
+        self.connection
+            .query_row(
+                &format!(
+                    "SELECT d.id FROM documents d WHERE d.source_id=?1 AND d.external_id=?2 AND {NOT_TRASHED}"
+                ),
+                params![source, external],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
     pub(crate) fn latest_original(&self, document_id: i64) -> Result<String, String> {
         self.connection
             .query_row(
@@ -788,69 +847,13 @@ impl Store {
         article: &ArticleInput,
         historical: bool,
     ) -> Result<(i64, bool), String> {
-        if !self.source(source_id)?.definition.supported {
-            return Err("공지의 식별자, 본문 또는 크기를 확인해 주세요.".into());
-        }
-        check_article(source_id, article)?;
-        let hash = meaningful_hash(article)?;
-        if self.notice_deleted(source_id, &article.external_id)? {
-            return Err("영구 삭제한 공지라 다시 보관하지 않습니다.".into());
-        }
         let transaction = self
             .connection
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        let existing: Option<(i64, String)> = transaction
-            .query_row(
-                "SELECT id,content_hash FROM documents WHERE source_id=?1 AND external_id=?2",
-                params![source_id, article.external_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        if let Some((id, old_hash)) = &existing {
-            if *old_hash == hash {
-                transaction.execute(&format!("UPDATE documents SET checked_at={NOW},etag=?2,last_modified=?3,modified_at=?4 WHERE id=?1"),params![id,article.etag,article.last_modified,article.modified_at]).map_err(|e|e.to_string())?;
-                transaction.commit().map_err(|e| e.to_string())?;
-                return Ok((*id, false));
-            }
-        }
-        transaction.execute(&format!("INSERT INTO documents(source_id,external_id,canonical_url,title,author,category,published_at,modified_at,body_html,body_text,content_hash,etag,last_modified,historical) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(source_id,external_id) DO UPDATE SET canonical_url=excluded.canonical_url,title=excluded.title,author=excluded.author,category=excluded.category,published_at=excluded.published_at,modified_at=excluded.modified_at,body_html=excluded.body_html,body_text=excluded.body_text,content_hash=excluded.content_hash,etag=excluded.etag,last_modified=excluded.last_modified,checked_at={NOW}"),params![source_id,article.external_id,article.canonical_url,article.title,article.author,article.category,article.published_at,article.modified_at,article.body_html,article.body_text,hash,article.etag,article.last_modified,historical]).map_err(|e|e.to_string())?;
-        let id: i64 = transaction
-            .query_row(
-                "SELECT id FROM documents WHERE source_id=?1 AND external_id=?2",
-                params![source_id, article.external_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        transaction.execute("INSERT INTO document_revisions(document_id,canonical_url,title,author,category,published_at,modified_at,original,body_html,body_text,content_hash,body_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![id,article.canonical_url,article.title,article.author,article.category,article.published_at,article.modified_at,article.original,article.body_html,article.body_text,hash,rhythm_feed::body_hash(&article.body_text)]).map_err(|e|e.to_string())?;
-        let revision_id = transaction.last_insert_rowid();
-        if existing.is_some() {
-            transaction
-                .execute(
-                    "UPDATE documents SET last_revision_at=(
-                        SELECT collected_at FROM document_revisions WHERE id=?2
-                     ) WHERE id=?1",
-                    params![id, revision_id],
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        transaction
-            .execute(
-                "INSERT OR IGNORE INTO document_state(document_id) VALUES(?1)",
-                [id],
-            )
-            .map_err(|e| e.to_string())?;
-        for resource in &article.resources {
-            transaction.execute("INSERT OR IGNORE INTO resources(document_id,revision_id,url,filename,kind) VALUES(?1,?2,?3,?4,?5)",params![id,revision_id,resource.url,resource.filename,resource.kind]).map_err(|e|e.to_string())?;
-            // Reuse bytes only for the same URL and role; image and attachment
-            // access have different validation limits. This avoids a download,
-            // not a remote-byte recheck; local access still verifies integrity.
-            transaction.execute("UPDATE resources SET (status,mime,bytes,local_path,sha256,error)=(SELECT status,mime,bytes,local_path,sha256,NULL FROM resources prior WHERE prior.document_id=?1 AND prior.url=?3 AND prior.kind=?4 AND prior.status='downloaded' AND prior.revision_id<>?2 ORDER BY prior.id DESC LIMIT 1) WHERE document_id=?1 AND revision_id=?2 AND url=?3 AND EXISTS(SELECT 1 FROM resources prior WHERE prior.document_id=?1 AND prior.url=?3 AND prior.kind=?4 AND prior.status='downloaded' AND prior.revision_id<>?2)",params![id,revision_id,resource.url,resource.kind]).map_err(|e|e.to_string())?;
-        }
-        super::notice_dates::extract(&transaction, id)?;
+        let stored = store_article(&transaction, source_id, article, historical)?;
         transaction.commit().map_err(|e| e.to_string())?;
-        Ok((id, true))
+        Ok(stored)
     }
     /// Source, category and state filters; text conditions are added separately.
     fn archive_filters(&self, query: &ArchiveQuery) -> Result<(Vec<String>, Vec<Value>), String> {
@@ -1553,4 +1556,90 @@ impl Store {
 /// The local calendar day; `notice_dates` holds local wall-clock days.
 fn local_today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// [`Store::upsert_article`] in the caller's transaction: device sync's
+/// write of a course notice a server's core fetched (`course_notice`) runs in
+/// its round's. The notice's id, and whether a revision was added.
+pub(crate) fn store_article(
+    transaction: &rusqlite::Connection,
+    source_id: &str,
+    article: &ArticleInput,
+    historical: bool,
+) -> Result<(i64, bool), String> {
+    let supported: bool = transaction
+        .query_row(
+            "SELECT supported FROM sources WHERE id=?1",
+            [source_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "등록된 정보원을 찾을 수 없습니다.".to_string())?;
+    if !supported {
+        return Err("공지의 식별자, 본문 또는 크기를 확인해 주세요.".into());
+    }
+    check_article(source_id, article)?;
+    let hash = meaningful_hash(article)?;
+    let deleted: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM deleted_notices WHERE source_id=?1 AND external_id=?2)",
+            params![source_id, article.external_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if deleted {
+        return Err("영구 삭제한 공지라 다시 보관하지 않습니다.".into());
+    }
+    let existing: Option<(i64, String)> = transaction
+        .query_row(
+            "SELECT id,content_hash FROM documents WHERE source_id=?1 AND external_id=?2",
+            params![source_id, article.external_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((id, old_hash)) = &existing {
+        if *old_hash == hash {
+            transaction.execute(&format!("UPDATE documents SET checked_at={NOW},etag=?2,last_modified=?3,modified_at=?4 WHERE id=?1"),params![id,article.etag,article.last_modified,article.modified_at]).map_err(|e|e.to_string())?;
+            return Ok((*id, false));
+        }
+    }
+    transaction.execute(&format!("INSERT INTO documents(source_id,external_id,canonical_url,title,author,category,published_at,modified_at,body_html,body_text,content_hash,etag,last_modified,historical) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(source_id,external_id) DO UPDATE SET canonical_url=excluded.canonical_url,title=excluded.title,author=excluded.author,category=excluded.category,published_at=excluded.published_at,modified_at=excluded.modified_at,body_html=excluded.body_html,body_text=excluded.body_text,content_hash=excluded.content_hash,etag=excluded.etag,last_modified=excluded.last_modified,checked_at={NOW}"),params![source_id,article.external_id,article.canonical_url,article.title,article.author,article.category,article.published_at,article.modified_at,article.body_html,article.body_text,hash,article.etag,article.last_modified,historical]).map_err(|e|e.to_string())?;
+    let id: i64 = transaction
+        .query_row(
+            "SELECT id FROM documents WHERE source_id=?1 AND external_id=?2",
+            params![source_id, article.external_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    transaction.execute("INSERT INTO document_revisions(document_id,canonical_url,title,author,category,published_at,modified_at,original,body_html,body_text,content_hash,body_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![id,article.canonical_url,article.title,article.author,article.category,article.published_at,article.modified_at,article.original,article.body_html,article.body_text,hash,rhythm_feed::body_hash(&article.body_text)]).map_err(|e|e.to_string())?;
+    let revision_id = transaction.last_insert_rowid();
+    if existing.is_some() {
+        transaction
+            .execute(
+                "UPDATE documents SET last_revision_at=(
+                        SELECT collected_at FROM document_revisions WHERE id=?2
+                     ) WHERE id=?1",
+                params![id, revision_id],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO document_state(document_id) VALUES(?1)",
+            [id],
+        )
+        .map_err(|e| e.to_string())?;
+    if existing.is_none() {
+        // What another device did with this notice before it got here.
+        crate::device_sync::records::notice_arrived(transaction, id).map_err(|e| e.to_string())?;
+    }
+    for resource in &article.resources {
+        transaction.execute("INSERT OR IGNORE INTO resources(document_id,revision_id,url,filename,kind) VALUES(?1,?2,?3,?4,?5)",params![id,revision_id,resource.url,resource.filename,resource.kind]).map_err(|e|e.to_string())?;
+        // Reuse bytes only for the same URL and role; image and attachment
+        // access have different validation limits. This avoids a download,
+        // not a remote-byte recheck; local access still verifies integrity.
+        transaction.execute("UPDATE resources SET (status,mime,bytes,local_path,sha256,error)=(SELECT status,mime,bytes,local_path,sha256,NULL FROM resources prior WHERE prior.document_id=?1 AND prior.url=?3 AND prior.kind=?4 AND prior.status='downloaded' AND prior.revision_id<>?2 ORDER BY prior.id DESC LIMIT 1) WHERE document_id=?1 AND revision_id=?2 AND url=?3 AND EXISTS(SELECT 1 FROM resources prior WHERE prior.document_id=?1 AND prior.url=?3 AND prior.kind=?4 AND prior.status='downloaded' AND prior.revision_id<>?2)",params![id,revision_id,resource.url,resource.kind]).map_err(|e|e.to_string())?;
+    }
+    super::notice_dates::extract(transaction, id)?;
+    Ok((id, true))
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Rhythm",
-  "version": "2.1.0",
-  "identifier": "io.github.hiyabye.rhythm",
+  "version": "3.0.0-alpha.0",
+  "identifier": "io.github.eflat4617.ohmyrhythm",
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
@@ -57,9 +57,7 @@
     "updater": {
       "requireSignedVersion": true,
       "pubkey": "",
-      "endpoints": [
-        "https://github.com/Hiyabye/Rhythm/releases/latest/download/latest.json"
-      ]
+      "endpoints": []
     }
   }
 }

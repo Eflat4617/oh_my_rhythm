@@ -7,9 +7,14 @@
   import Hint from './Hint.svelte';
   import StudiumSeatMap from './StudiumSeatMap.svelte';
   import { fade } from './motion';
+  import { isAndroid } from './platform';
   import type { NotificationAuthorization, ProactiveActivation, ProactiveSettings, ProactiveSnapshot, StudiumAlertRule, StudiumMiniStatus, StudiumRoomState, StudiumSnapshot } from './types';
 
-  let { desktop, activation, proactiveEnabled, onactivation, onsettings }: { desktop: boolean; activation: number; proactiveEnabled: boolean; onactivation: (activation: ProactiveActivation) => void; onsettings: () => void } = $props();
+  // `planning`: the planner is on, so the choice 집중과 함께 쓰기 (DECISIONS D41) shows.
+  // The phone (PHASE6-PLAN §2.1, §2.3–2.4) has no mini window, and Android stops an app it sends to the
+  // background, so the automatic check and the seat alerts run only while the app is open.
+  const phone = isAndroid;
+  let { desktop, activation, proactiveEnabled, planning = false, onactivation, onsettings }: { desktop: boolean; activation: number; proactiveEnabled: boolean; planning?: boolean; onactivation: (activation: ProactiveActivation) => void; onsettings: () => void } = $props();
   let snapshot = $state<StudiumSnapshot | null>(null);
   let draft = $state<string[]>([]);
   let intervalDraft = $state<number | undefined>(5);
@@ -277,6 +282,15 @@
     return labels[notificationAuthorization];
   }
 
+  // 집중과 함께 쓰기 saves at once and starts no check. The box stays focusable while
+  // another write runs (a disabled one drops keyboard focus) and shows the saved choice after the write.
+  async function saveFocus(input: HTMLInputElement) {
+    const enabled = input.checked;
+    if (!snapshot || busy) { input.checked = snapshot?.focus === true; return; }
+    await act('studium_save_focus', { enabled }, false, enabled ? '집중과 함께 쓰기를 켰습니다. 좌석은 확인하지 않았습니다.' : '집중과 함께 쓰기를 껐습니다.');
+    if (mounted) input.checked = snapshot?.focus === true;
+  }
+
   function toggleAutomatic() {
     keepAutomaticFocus = true;
     void act(snapshot?.automatic.active ? 'studium_automatic_pause' : 'studium_automatic_start');
@@ -383,8 +397,10 @@
     <p class="muted">데스크톱 앱에서 열람실 좌석을 확인할 수 있습니다.</p>
   {:else}
     {#if error || pollError || eventError}<p class="archive-error" role="alert">{error || pollError || eventError}</p>{/if}
+    {#if !phone}
     <div class="mini-launch"><button class="button secondary small" disabled={miniBusy} onclick={() => void openMini()}>미니 창 열기</button>{#if miniNotice}<span role="status">{miniNotice}</span>{/if}</div>
     {#if miniError}<p class="archive-error" role="alert">{miniError}</p>{/if}
+    {/if}
     {#if loading}<p class="loading" role="status">열람실 설정을 불러오는 중입니다…</p>
     {:else if !snapshot}<button class="button secondary" onclick={() => void load()}>다시 불러오기</button>
     {:else}
@@ -412,8 +428,16 @@
         <button class="button secondary" bind:this={automaticButton} disabled={busy} onclick={toggleAutomatic}>{snapshot.automatic.active ? '자동 확인 일시정지' : '자동 확인 시작'}</button>
         <p class="automatic-status" role="status" aria-live="polite" aria-atomic="true">{automaticStatus(snapshot)}</p>
         {#if snapshot.automatic.error}<p class="archive-error" role="alert">{snapshot.automatic.error}</p>{/if}
-        <p class="automatic-help">앱 실행 중에만 동작하며, 앱을 다시 실행하면 자동 확인은 꺼집니다. 간격만 저장됩니다.</p>
+        <p class="automatic-help" id="studium-automatic-scope">{phone ? '앱이 열려 있는 동안, 그리고 설정 › 알림·백그라운드의 ‘백그라운드에서 계속 실행’이 켜져 있으면 다른 앱으로 가거나 화면을 꺼도 동작합니다. 그 밖에는 Android가 앱을 멈춰 확인하지 않고, 앱을 다시 실행하면 자동 확인은 꺼집니다. 간격만 저장됩니다.' : '앱 실행 중에만 동작하며, 앱을 다시 실행하면 자동 확인은 꺼집니다. 간격만 저장됩니다.'}</p>
       </section>
+
+      {#if planning}
+        <section aria-labelledby="studium-focus-title">
+          <div class="section-heading"><h2 id="studium-focus-title">집중과 함께 쓰기</h2><Hint label="집중과 함께 쓰기">켜도 Rhythm이 스스로 좌석을 확인하지 않습니다. 학교에 묻는 것은 지금 확인, 직접 시작한 자동 확인, 오늘의 블록과 집중 화면의 좌석 확인 버튼뿐입니다.</Hint></div>
+          <label class="focus-toggle"><input type="checkbox" checked={snapshot.focus === true} onchange={(event) => void saveFocus(event.currentTarget)} aria-describedby="studium-focus-help" />집중과 함께 쓰기</label>
+          <p class="automatic-help" id="studium-focus-help">{phone ? '켜면 오늘의 블록과 집중 화면에 좌석 확인 버튼과 표시할 열람실의 결과가 나옵니다. 휴대폰의 블록 시작 전 알림은 미리 예약해 두므로 좌석 결과를 붙이지 않습니다.' : '켜면 오늘의 블록과 집중 화면에 좌석 확인 버튼과 표시할 열람실의 결과가, 미니 창에 진행 중인 집중의 시간과 일시정지가 나옵니다. 블록 시작 전 알림에는 10분 안에 확인한 결과가 있을 때만 그 결과를 한 줄 붙입니다.'}</p>
+        </section>
+      {/if}
 
       <section aria-labelledby="studium-results-title">
         <div class="section-heading results-heading"><h2 id="studium-results-title">좌석 현황</h2><div class="actions"><button class="button primary" bind:this={startButton} disabled={busy || snapshot.running} onclick={() => runAction('studium_start')}>지금 확인</button>{#if snapshot.running}<button class="button secondary" bind:this={cancelButton} disabled={busy || snapshot.job_id === null} onclick={() => runAction('studium_cancel', { jobId: snapshot!.job_id })}>확인 취소</button>{/if}</div></div>
@@ -453,7 +477,8 @@
             <p class="saved-alert">저장한 조건: {savedAlert.enabled ? savedAlert.kind === 'remaining' ? `켜짐 · 빈 좌석 ${savedAlert.minimum}석 이상` : '켜짐 · 선호 좌석 중 빈자리' : '꺼짐'}</p>
             <p class="editor-help" id="studium-alert-help">최신 조회가 조건을 처음 만족하면 한 번 알립니다. 이후 확인에 성공한 결과가 조건을 벗어났다가 다시 만족할 때 다시 알립니다. 조회 실패로 반복 알리지 않습니다. 조건 저장만으로 조회하거나 알리지 않습니다.</p>
             <p class="notification-policy" role="status">{notificationLoading ? '전체 알림 설정과 권한을 확인하고 있습니다.' : notificationPolicyStatus()}</p>
-            {#if notificationSettings?.quiet_hours.enabled}<p class="editor-help">조용한 시간 {wallTime(notificationSettings.quiet_hours.start, clockSetting.format)}–{wallTime(notificationSettings.quiet_hours.end, clockSetting.format)}(PC 현지 시각)에는 알리지 않습니다.</p>{/if}
+            {#if phone}<p class="editor-help" id="studium-alert-phone">휴대폰에서는 앱이 열려 있거나 ‘백그라운드에서 계속 실행’이 켜져 있을 때만 좌석을 확인하고 알립니다.</p>{/if}
+            {#if notificationSettings?.quiet_hours.enabled}<p class="editor-help">조용한 시간 {wallTime(notificationSettings.quiet_hours.start, clockSetting.format)}–{wallTime(notificationSettings.quiet_hours.end, clockSetting.format)}({phone ? '휴대폰' : 'PC'} 현지 시각)에는 알리지 않습니다.</p>{/if}
             <p class="editor-help">전체 알림의 10분당 최대 3회 제한을 함께 적용합니다. 조용한 시간이나 빈도 제한으로 보내지 못하면 다음 최신 조회에서 다시 판단합니다. 알림을 눌러도 빈자리가 유지된다고 보장하지 않습니다.</p>
             <div class="editor-actions"><button class="button secondary small" onclick={onsettings}>{proactiveEnabled ? '알림 설정 열기' : '확장 기능 설정 열기'}</button><button class="button secondary small" disabled={notificationLoading} onclick={() => void loadNotificationContext()}>알림 상태 새로 확인</button></div>
             {#if notificationError}<p class="archive-error" role="alert">{notificationError}</p>{/if}
@@ -464,7 +489,7 @@
           {#if result?.result}
             {@const data = result.result}
             <p class="seat-count">빈 좌석 <strong>{data.remaining.toLocaleString('ko-KR')}석</strong><span> / 전체 {data.total.toLocaleString('ko-KR')}석</span></p>
-            {#if stale(data.source_time)}<p class="stale" role="status">오래되었거나 PC 시계와 맞지 않는 정보입니다. 지금 확인으로 다시 확인해 주세요.</p>{/if}
+            {#if stale(data.source_time)}<p class="stale" role="status">오래되었거나 {phone ? '휴대폰' : 'PC'} 시계와 맞지 않는 정보입니다. 지금 확인으로 다시 확인해 주세요.</p>{/if}
             {#if data.seat_numbers !== null}
               {#if searchActive && !searchInvalid}<p class="search-count" role="status">전체 빈 좌석 {data.remaining}석 · 검색 결과 {filteredNumbers.length}개{stale(data.source_time) ? ' · 이전 조회 기준' : ''}</p>{/if}
               <p class="seat-numbers"><span>빈 좌석 번호</span><strong>{#if searchInvalid}검색 번호를 확인해 주세요.{:else if filteredNumbers.length}{#each filteredNumbers as number, index}{#if savedFavorites.includes(number)}<mark class="preferred"><span aria-hidden="true">★ </span>{number}<span class="sr-only">번 선호 좌석</span></mark>{:else}{number}{/if}{index < filteredNumbers.length - 1 ? ', ' : '번'}{/each}{:else}{data.remaining === 0 ? '빈 좌석 없음' : '검색한 번호가 빈 좌석 목록에 없습니다.'}{/if}</strong></p>
@@ -513,7 +538,8 @@
   .favorites-editor form, .alert-editor form { display: grid; gap: 8px; font-size: 13px; }
   .favorites-editor input, .seat-search input, .alert-editor input[type=number] { width: 100%; min-width: 0; padding: 6px 8px; color: var(--text); background: var(--field); border: 1px solid var(--line-strong); border-radius: 6px; }
   .alert-editor input[type=number] { max-width: 120px; }
-  .alert-toggle { display: flex; align-items: center; gap: 8px; }
+  .alert-toggle, .focus-toggle { display: flex; align-items: center; gap: 8px; }
+  .focus-toggle { font-size: 13px; }
   .editor-actions, .seat-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .seat-search { margin-bottom: 14px; font-size: 13px; }
   .seat-search input { width: 110px; }
@@ -531,4 +557,23 @@
   .times { display: grid; gap: 7px; margin: 16px 0 0; font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; }
   .times > div { display: flex; flex-wrap: wrap; gap: 6px 12px; }
   dt { min-width: 90px; } dd { margin: 0; }
+  /* The phone (PHASE6-PLAN §2.1–2.2): text two steps up and every control a thumb's size. */
+  :global(:root[data-form=phone]) .studium { gap: 32px; }
+  :global(:root[data-form=phone]) .studium h2 { font-size: 17px; }
+  :global(:root[data-form=phone]) .studium h3 { font-size: 16px; }
+  :global(:root[data-form=phone]) .studium h4 { font-size: 15px; }
+  :global(:root[data-form=phone]) .studium :is(.button, select, input:not([type=checkbox])) { min-height: 44px; font-size: 15px; }
+  :global(:root[data-form=phone]) .studium input[type=checkbox] { width: 20px; height: 20px; flex: none; }
+  :global(:root[data-form=phone]) .studium :is(.target, .room-summary li, .view-picker, .automatic-interval, .favorites-editor form, .alert-editor form, .seat-search, .focus-toggle, .seat-numbers, .stale, .detail-error, .empty-result) { font-size: 15px; }
+  :global(:root[data-form=phone]) .target { min-height: 52px; gap: 12px; }
+  :global(:root[data-form=phone]) .studium :is(.automatic-help, .editor-help, .live-status, .target-actions, .saved-favorites, .favorite-availability, .search-count, .saved-alert, .notification-policy, .times, .seat-numbers > span, .seat-count > span) { font-size: 14px; }
+  :global(:root[data-form=phone]) .automatic-status, :global(:root[data-form=phone]) .seat-count { font-size: 15px; }
+  :global(:root[data-form=phone]) .seat-count strong { font-size: 24px; }
+  :global(:root[data-form=phone]) .automatic-interval input { width: 80px; }
+  :global(:root[data-form=phone]) .seat-search input { width: 120px; }
+  :global(:root[data-form=phone]) .alert-toggle, :global(:root[data-form=phone]) .focus-toggle { min-height: 44px; gap: 12px; }
+  /* Its buttons share the line under the field. */
+  :global(:root[data-form=phone]) .studium .editor-actions > .button { flex: 1 1 auto; }
+  :global(:root[data-form=phone]) .results-heading .actions { flex: 1 1 100%; }
+  :global(:root[data-form=phone]) .results-heading .actions > .button { flex: 1 1 0; }
 </style>

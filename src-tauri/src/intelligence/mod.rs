@@ -6,6 +6,8 @@ mod embedding_evaluation;
 mod evaluation;
 pub(crate) mod model_storage;
 pub mod models;
+#[cfg(target_os = "linux")]
+pub(crate) mod runtime_linux;
 mod server;
 #[cfg(unix)]
 pub(crate) use server::stop_orphan;
@@ -167,9 +169,14 @@ const STOPPED: &str = "AI 엔진이 중지되었습니다. 다음 요청 때 다
 /// 8K matches the pinned embedding model's trained context.
 const EMBED_CONTEXT: u32 = 8192;
 
+/// Linux ships the CPU build (`runtime_linux.rs`, DECISIONS D81).
+#[cfg(target_os = "linux")]
+use runtime_linux::bundled;
+
 /// Bundled `llama-server` builds below the `llama/` resource directory.
 /// macOS ships one Metal build that can also run entirely on CPU; Windows
 /// ships a CPU build only.
+#[cfg(not(target_os = "linux"))]
 fn bundled(llama: &Path, pooling: &str) -> (Option<Launch>, Launch) {
     let name = format!("llama-server{}", std::env::consts::EXE_SUFFIX);
     let launch = |executable: PathBuf, backend| Launch {
@@ -429,6 +436,12 @@ pub(crate) fn staged_llama() -> Option<PathBuf> {
     let directory = std::env::var_os("RHYTHM_LLAMA_TEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/llama"));
+    // On Linux the build script leaves an empty stand-in folder when nothing
+    // is staged (`build.rs`); only a folder holding the executable is a build.
+    #[cfg(target_os = "linux")]
+    if !runtime_linux::executable(&directory).is_file() {
+        return None;
+    }
     directory.is_dir().then_some(directory)
 }
 
@@ -713,6 +726,21 @@ mod tests {
         assert!(!runtime.join("llama.key").exists());
         assert!(!runtime.join("llama.sock").exists());
         worker.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_runs_the_bundled_cpu_build_only() {
+        let llama = Path::new("/opt/rhythm/llama");
+        let (gpu, cpu) = bundled(llama, "last");
+        assert!(gpu.is_none());
+        assert_eq!(cpu.executable, runtime_linux::executable(llama));
+        assert_eq!(
+            cpu.executable,
+            Path::new("/opt/rhythm/llama/cpu/llama-server")
+        );
+        assert_eq!(cpu.backend, "cpu");
+        assert_eq!(cpu.pooling, "last");
     }
 
     #[tokio::test]

@@ -1,13 +1,19 @@
 use super::{classification, models};
+#[cfg(feature = "app")]
+use crate::storage::intelligence::AiClassification;
+#[cfg(feature = "app")]
+use crate::AppState;
 use crate::{
-    storage::intelligence::{AiClassification, AiModel, AiPreferences, SimilarNotice},
-    AppState,
+    storage::intelligence::{AiModel, AiPreferences, SimilarNotice},
+    Core,
 };
 use serde::Serialize;
-use std::{path::PathBuf, sync::atomic::Ordering};
+#[cfg(desktop)]
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 const EXIT_ERROR: &str = "앱을 종료하고 있습니다.";
-fn check_open(state: &AppState) -> Result<(), String> {
+fn check_open(state: &Core) -> Result<(), String> {
     if state.maintenance_shutdown.load(Ordering::Acquire) {
         Err(EXIT_ERROR.into())
     } else {
@@ -26,8 +32,8 @@ pub struct Snapshot {
     classification: classification::Status,
 }
 fn with_store<T>(
-    state: &AppState,
-    f: impl FnOnce(&crate::Store) -> Result<T, String>,
+    state: &Core,
+    f: impl FnOnce(&crate::storage::Store) -> Result<T, String>,
 ) -> Result<T, String> {
     let store = state
         .store
@@ -36,6 +42,7 @@ fn with_store<T>(
     f(&store).map_err(crate::storage_error)
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_snapshot(state: tauri::State<'_, AppState>) -> Result<Snapshot, String> {
     let _lease = state.operation_gate.shared().await?;
@@ -62,7 +69,7 @@ pub async fn ai_snapshot(state: tauri::State<'_, AppState>) -> Result<Snapshot, 
     })
 }
 
-fn check_storage_change(state: &AppState) -> Result<(), String> {
+fn check_storage_change(state: &Core) -> Result<(), String> {
     check_open(state)?;
     if state.models.busy() {
         return Err("진행 중인 모델 설치를 완료하거나 취소한 뒤 설치 폴더를 변경해 주세요.".into());
@@ -70,6 +77,8 @@ fn check_storage_change(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(desktop)]
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_choose_model_directory(
     app: tauri::AppHandle,
@@ -107,6 +116,15 @@ pub async fn ai_choose_model_directory(
     Ok(true)
 }
 
+/// The dialog plugin has no folder picker on a phone, and the phone app runs no
+/// local model (PHASE6-PLAN §2.3).
+#[cfg(mobile)]
+#[cfg_attr(feature = "app", tauri::command)]
+pub async fn ai_choose_model_directory() -> Result<bool, String> {
+    Err(crate::platform_support::LOCAL_AI_UNSUPPORTED.into())
+}
+
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_reset_model_directory(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
@@ -115,11 +133,23 @@ pub async fn ai_reset_model_directory(state: tauri::State<'_, AppState>) -> Resu
     with_store(&state, |s| s.ai_save_model_directory(None))
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_install(
     state: tauri::State<'_, AppState>,
     catalog_id: String,
 ) -> Result<(), String> {
+    // Linux runs the bundled CPU build once it is there and starts (DECISIONS
+    // D81): no model download before that.
+    #[cfg(target_os = "linux")]
+    tokio::task::spawn_blocking(super::runtime_linux::check)
+        .await
+        .map_err(|_| crate::platform_support::LOCAL_AI_UNSUPPORTED.to_string())??;
+    // No bundled llama.cpp build could run the model on the phone.
+    #[cfg(not(target_os = "linux"))]
+    if !crate::platform_support::NATIVE_FEATURES {
+        return Err(crate::platform_support::LOCAL_AI_UNSUPPORTED.into());
+    }
     let lease = state.operation_gate.shared().await?;
     let _gate = state.ai_gate.lock().await;
     check_open(&state)?;
@@ -130,12 +160,14 @@ pub async fn ai_install(
         lease,
     )
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_cancel_download(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let _lease = state.operation_gate.shared().await?;
     state.models.cancel();
     Ok(())
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_remove(
     state: tauri::State<'_, AppState>,
@@ -181,6 +213,7 @@ pub async fn ai_remove(
 }
 /// The only command that changes automatic classification. It quiesces the
 /// running batch so the saved preference and the worker cannot disagree.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_classification_preferences(
     state: tauri::State<'_, AppState>,
@@ -201,12 +234,22 @@ pub async fn ai_classification_preferences(
 
 /// SHA-256 of the selected, installed embedding model. Turning automatic
 /// classification off keeps existing rows visible, so the switch is not checked.
-fn embedding_model_sha(state: &AppState) -> Result<Option<String>, String> {
+fn embedding_model_sha(state: &Core) -> Result<Option<String>, String> {
     with_store(state, |store| store.ai_embedding_model_sha())
 }
 
+/// SHA-256 of the model whose classes the archive shows: the installed local
+/// model's, or the account's server's on a device without one
+/// (`Store::ai_classification_model_sha`).
+#[cfg(feature = "app")]
+fn classification_model_sha(state: &Core) -> Result<Option<String>, String> {
+    with_store(state, |store| store.ai_classification_model_sha())
+}
+
 /// Latest-revision classifications for the visible page: the feed's, plus the
-/// local model's for other notices while one is installed.
+/// local model's for other notices while one is installed (on a device
+/// without one, its account's server's: `classification_model_sha`).
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_classifications(
     state: tauri::State<'_, AppState>,
@@ -215,7 +258,7 @@ pub async fn ai_classifications(
     if document_ids.len() > 200 || document_ids.iter().any(|id| *id <= 0) {
         return Err("분류 조회 범위를 확인해 주세요.".into());
     }
-    let sha = embedding_model_sha(&state)?;
+    let sha = classification_model_sha(&state)?;
     with_store(&state, |store| {
         store.ai_classifications_for_documents(
             &document_ids,
@@ -228,6 +271,7 @@ pub async fn ai_classifications(
 /// Revision-scoped classification for the reader. Older revisions without a
 /// stored row return `None`; they are classified only through the latest-revision
 /// background pass.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_classification(
     state: tauri::State<'_, AppState>,
@@ -237,7 +281,7 @@ pub async fn ai_classification(
     if document_id <= 0 || revision_id <= 0 {
         return Err("분류 조회 식별자가 올바르지 않습니다.".into());
     }
-    let sha = embedding_model_sha(&state)?;
+    let sha = classification_model_sha(&state)?;
     with_store(&state, |store| {
         store.ai_classification(
             document_id,
@@ -250,6 +294,7 @@ pub async fn ai_classification(
 
 /// Similar notices for the reader, from stored vectors only (no model call):
 /// the feed's, plus the local model's while one is installed.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_similar_notices(
     state: tauri::State<'_, AppState>,
@@ -270,6 +315,7 @@ pub async fn ai_similar_notices(
 
 /// Likely cross-posts of each visible notice, for grouping list rows. Only
 /// documents with at least one duplicate are returned.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn ai_duplicate_notices(
     state: tauri::State<'_, AppState>,

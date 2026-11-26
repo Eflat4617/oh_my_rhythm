@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: the emulator check's way in (scripts/android-app-check.mjs,
+             its push scenario). Exported so that adb's shell can reach it; a release has none. -->
+        <receiver
+            android:name=".PushCheckReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.eflat4617.ohmyrhythm.push.CHECK_KEYS" />
+                <action android:name="io.github.eflat4617.ohmyrhythm.push.CHECK_OFF" />
+                <action android:name="io.github.eflat4617.ohmyrhythm.push.CHECK_DELIVER" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

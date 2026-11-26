@@ -2,6 +2,8 @@
 //! the user deletes it permanently; only then is the document removed and its
 //! `(source_id, external_id)` recorded so no sync archives it again.
 use super::Store;
+use ohmydate_app::{tasks, Unit};
+use ohmydate_domain::{TaskOrigin, TaskOriginKind, TaskPatch};
 use rusqlite::params_from_iter;
 
 /// SQL condition, for a query whose documents are aliased `d`, that keeps only
@@ -13,6 +15,9 @@ pub(crate) const AUTO_TRASH_MONTHS: [u32; 6] = [0, 1, 3, 6, 12, 24];
 /// One list selection; a page holds at most 100 notices.
 const MAX_SELECTION: usize = 200;
 
+fn planner_message(error: ohmydate_app::AppError) -> String {
+    crate::planner::error::PlannerError::from(error).message
+}
 fn placeholders(count: usize) -> String {
     vec!["?"; count].join(",")
 }
@@ -73,7 +78,9 @@ impl Store {
         self.recompute_learned()
     }
     /// Permanently deletes the given trashed notices, or all of 휴지통 when
-    /// `ids` is `None`. Returns the downloaded files no remaining resource
+    /// `ids` is `None`, and in the same transaction clears the origin of
+    /// every task made from them (through the planner, so their version and
+    /// update time move). Returns the downloaded files no remaining resource
     /// uses; the caller removes them after the store lock is released.
     pub(crate) fn purge_trashed(&self, ids: Option<&[i64]>) -> Result<Vec<String>, String> {
         if let Some(ids) = ids {
@@ -150,6 +157,39 @@ impl Store {
             params_from_iter(&targets),
         )
         .map_err(|e| e.to_string())?;
+        let keys: Vec<(String, String)> = {
+            let mut statement = tx
+                .prepare(&format!(
+                    "SELECT source_id,external_id FROM documents WHERE id IN ({list})"
+                ))
+                .map_err(|e| e.to_string())?;
+            let rows = statement
+                .query_map(params_from_iter(&targets), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        let unit = Unit {
+            connection: &tx,
+            clock: self.planner.clock.as_ref(),
+            ids: self.planner.ids.as_ref(),
+        };
+        for (source, external) in keys {
+            let origin = TaskOrigin {
+                kind: TaskOriginKind::Notice,
+                reference: vec![source, external],
+            };
+            let unlink = TaskPatch {
+                origin: Some(None),
+                ..TaskPatch::default()
+            };
+            for task in tasks::list_by_origin(&unit, &origin).map_err(planner_message)? {
+                tasks::update(&unit, &task.id, &unlink, task.version).map_err(planner_message)?;
+            }
+        }
         tx.execute(
             &format!("DELETE FROM documents WHERE id IN ({list})"),
             params_from_iter(&targets),

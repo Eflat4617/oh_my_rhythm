@@ -230,27 +230,41 @@ fn notifications_are_discovered_without_scheduler_enablement() {
 
 #[test]
 fn authorization_policy_matches_each_platform_sender() {
-    if cfg!(windows) {
+    use crate::platform_support::Platform;
+    // Windows needs its verified install, Linux the desktop's notification
+    // server (DECISIONS D79): without them nothing is claimed, quiet or not.
+    for platform in [Platform::Windows, Platform::Linux] {
         for status in ["unavailable", "denied", "not_determined", "unknown"] {
-            assert!(!scheduler::notification_authorization_permits(
-                status, false
+            assert!(!scheduler::authorization_permits_on(
+                platform, status, false
             ));
-            assert!(!scheduler::notification_authorization_permits(status, true));
+            assert!(!scheduler::authorization_permits_on(platform, status, true));
         }
-        assert!(scheduler::notification_authorization_permits(
+        assert!(scheduler::authorization_permits_on(
+            platform,
             "authorized",
             false
         ));
-    } else {
+    }
+    for platform in [Platform::MacOs, Platform::Android] {
         for status in ["denied", "not_determined"] {
-            assert!(!scheduler::notification_authorization_permits(
-                status, false
+            assert!(!scheduler::authorization_permits_on(
+                platform, status, false
             ));
             // Quiet hours still claim and defer so the events are not lost.
-            assert!(scheduler::notification_authorization_permits(status, true));
+            assert!(scheduler::authorization_permits_on(platform, status, true));
         }
         for status in ["authorized", "provisional", "ephemeral", "unavailable"] {
-            assert!(scheduler::notification_authorization_permits(status, false));
+            assert!(scheduler::authorization_permits_on(platform, status, false));
+        }
+    }
+    // The running build follows its own platform's rule.
+    for status in ["authorized", "unavailable", "denied"] {
+        for quiet in [false, true] {
+            assert_eq!(
+                scheduler::notification_authorization_permits(status, quiet),
+                scheduler::authorization_permits_on(Platform::CURRENT, status, quiet)
+            );
         }
     }
 }
@@ -335,6 +349,211 @@ fn inactive_sources_are_settled_without_history_and_never_replayed() {
             .unwrap()
             .is_empty());
     }
+}
+
+/// A phone that takes the account server's alerts as push passes its own 사이버캠퍼스 notices
+/// (B38): the server announced them, and they never come later; other sources' still go.
+#[test]
+fn a_phone_taking_server_push_passes_its_own_cybercampus_notices() {
+    let (directory, store, settings) = seeded_store(true);
+    let connection = rusqlite::Connection::open(directory.path().join("rhythm.db")).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO sources(id,name,organization,description,url,family,supported,subscribed)
+             VALUES('cybercampus','사이버캠퍼스','서강대학교','설명','https://eclass.sogang.ac.kr/','cybercampus',1,1);
+             INSERT INTO documents(
+                 id,source_id,external_id,canonical_url,title,published_at,historical,
+                 body_html,body_text,content_hash
+             ) VALUES(2,'cybercampus','c1','https://eclass.sogang.ac.kr/1','강의 공지',
+                      '2026-01-01T00:00:00Z',0,'<p>본문</p>','본문','hash2');
+             INSERT INTO document_revisions(
+                 document_id,canonical_url,title,published_at,original,body_html,body_text,content_hash
+             ) VALUES(2,'https://eclass.sogang.ac.kr/1','강의 공지','2026-01-01T00:00:00Z',
+                      '{}','<p>본문</p>','본문','hash2');",
+        )
+        .unwrap();
+    drop(connection);
+    let documents = |items: Vec<DeliveryItem>| {
+        items
+            .iter()
+            .map(|item| item.document_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        documents(notification::consider_candidates(&store, &settings).unwrap()),
+        [1, 2]
+    );
+    assert_eq!(
+        documents(
+            notification::consider_candidates_with(
+                &store,
+                &settings,
+                notification::ServerPushes {
+                    cybercampus: true,
+                    ..notification::ServerPushes::default()
+                }
+            )
+            .unwrap()
+        ),
+        [1]
+    );
+    // Passed, not held back: push off again does not bring it.
+    assert_eq!(
+        documents(notification::consider_candidates(&store, &settings).unwrap()),
+        [1]
+    );
+    assert!(store.proactive_history(10).unwrap().is_empty());
+}
+
+/// A phone that takes the account server's alerts as push leaves the feed's new notices to a
+/// server that pushes them (E1): it passes its own, which never come later, while its
+/// 사이버캠퍼스 notices go on as before. Before its first round heard whether the server does,
+/// it holds them: not shown, not passed, so a server that sends none still leaves them here.
+#[test]
+fn a_phone_taking_server_push_leaves_the_feeds_notices_to_a_server_that_sends_them() {
+    use notification::{FeedNotices, ServerPushes};
+    let (directory, store, settings) = seeded_store(true);
+    let connection = rusqlite::Connection::open(directory.path().join("rhythm.db")).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO sources(id,name,organization,description,url,family,supported,subscribed)
+             VALUES('cybercampus','사이버캠퍼스','서강대학교','설명','https://eclass.sogang.ac.kr/','cybercampus',1,1);
+             INSERT INTO documents(
+                 id,source_id,external_id,canonical_url,title,published_at,historical,
+                 body_html,body_text,content_hash
+             ) VALUES(2,'cybercampus','c1','https://eclass.sogang.ac.kr/1','강의 공지',
+                      '2026-01-01T00:00:00Z',0,'<p>본문</p>','본문','hash2');
+             INSERT INTO document_revisions(
+                 document_id,canonical_url,title,published_at,original,body_html,body_text,content_hash
+             ) VALUES(2,'https://eclass.sogang.ac.kr/1','강의 공지','2026-01-01T00:00:00Z',
+                      '{}','<p>본문</p>','본문','hash2');",
+        )
+        .unwrap();
+    drop(connection);
+    let documents = |items: Vec<DeliveryItem>| {
+        items
+            .iter()
+            .map(|item| item.document_id)
+            .collect::<Vec<_>>()
+    };
+    let with = |feed| ServerPushes {
+        cybercampus: false,
+        feed,
+    };
+    // Unheard: the feed's notice waits, the course notice goes.
+    assert_eq!(
+        documents(
+            notification::consider_candidates_with(&store, &settings, with(FeedNotices::Unheard))
+                .unwrap()
+        ),
+        [2]
+    );
+    assert_eq!(
+        documents(notification::consider_candidates(&store, &settings).unwrap()),
+        [1, 2],
+        "held, not passed"
+    );
+    // The server sends them: passed for good.
+    assert_eq!(
+        documents(
+            notification::consider_candidates_with(&store, &settings, with(FeedNotices::Server))
+                .unwrap()
+        ),
+        [2]
+    );
+    assert_eq!(
+        documents(notification::consider_candidates(&store, &settings).unwrap()),
+        [2]
+    );
+    assert!(store.proactive_history(10).unwrap().is_empty());
+}
+
+/// Who announces the feed's new notices (E1): this device, but on a phone that takes the
+/// server's push and whose server said it sends them; such a phone holds them until it heard.
+#[test]
+fn only_a_phone_taking_push_leaves_the_feeds_notices_to_its_server() {
+    use notification::FeedNotices;
+    use scheduler::Placement;
+    assert_eq!(Placement::default().feed_notices(), FeedNotices::Here);
+    let desktop = Placement {
+        server_checks: true,
+        phone_push: false,
+        campus_on_server: true,
+        feed_on_server: Some(true),
+    };
+    assert_eq!(desktop.feed_notices(), FeedNotices::Here);
+    let phone = Placement {
+        phone_push: true,
+        ..desktop
+    };
+    assert_eq!(phone.feed_notices(), FeedNotices::Server);
+    assert_eq!(
+        Placement {
+            feed_on_server: Some(false),
+            ..phone
+        }
+        .feed_notices(),
+        FeedNotices::Here
+    );
+    assert_eq!(
+        Placement {
+            feed_on_server: None,
+            ..phone
+        }
+        .feed_notices(),
+        FeedNotices::Unheard
+    );
+    // The 사이버캠퍼스 part is B38's, unchanged by the feed's.
+    assert!(phone.server_pushes().cybercampus);
+    assert!(!desktop.server_pushes().cybercampus);
+}
+
+/// Where the computed checks run (PHASE8-PLAN §2.1, B38): everything here without a Rhythm 계정;
+/// on one, detection and the 과부하 주 check are the server's; a phone taking the server's push
+/// leaves it the 다시 맞추기 alerts too, and the 사이버캠퍼스 ones while the server fetches.
+#[test]
+fn a_rhythm_account_leaves_the_computed_checks_to_its_server() {
+    use scheduler::Placement;
+    let decide = |placement: Placement| {
+        [
+            placement.detects(),
+            placement.checks_overload(),
+            placement.announces_replans(),
+            placement.announces_cybercampus(),
+        ]
+    };
+    assert_eq!(decide(Placement::default()), [true; 4]);
+    let account = Placement {
+        server_checks: true,
+        phone_push: false,
+        campus_on_server: true,
+        feed_on_server: None,
+    };
+    // A desktop of the account takes no push: it checks the overloaded week under the account's
+    // switch (F2a), and leaves detection to the server.
+    assert_eq!(decide(account), [false, true, true, true]);
+    assert_eq!(
+        account.overload_choice(),
+        crate::storage::proactive::OverloadChoice::Account
+    );
+    assert_eq!(
+        Placement::default().overload_choice(),
+        crate::storage::proactive::OverloadChoice::Device
+    );
+    let phone = Placement {
+        server_checks: true,
+        phone_push: true,
+        campus_on_server: true,
+        feed_on_server: None,
+    };
+    assert_eq!(decide(phone), [false; 4]);
+    // A phone of the account that fetches 사이버캠퍼스 itself (its login not on the server, B35)
+    // announces the notices it fetched: the server knows none of them.
+    let fetching = Placement {
+        campus_on_server: false,
+        ..phone
+    };
+    assert_eq!(decide(fetching), [false, false, false, true]);
 }
 
 #[test]

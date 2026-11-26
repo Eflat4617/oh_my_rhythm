@@ -15,6 +15,7 @@ async fn call<T: Send + 'static>(
     .await
     .map_err(|e| e.to_string())?
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_get(
     state: State<'_, AppState>,
@@ -22,6 +23,7 @@ pub async fn personalization_get(
     let _lease = state.operation_gate.shared().await?;
     call(state.store.clone(), |s| s.personalization_snapshot()).await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_save_profile(
     state: State<'_, AppState>,
@@ -33,6 +35,7 @@ pub async fn personalization_save_profile(
     })
     .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_save_interest(
     state: State<'_, AppState>,
@@ -44,6 +47,7 @@ pub async fn personalization_save_interest(
     })
     .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_remove_interest(
     state: State<'_, AppState>,
@@ -55,6 +59,7 @@ pub async fn personalization_remove_interest(
     })
     .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_set_learning(
     state: State<'_, AppState>,
@@ -66,6 +71,7 @@ pub async fn personalization_set_learning(
     })
     .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_reset(
     state: State<'_, AppState>,
@@ -73,6 +79,7 @@ pub async fn personalization_reset(
     let _lease = state.operation_gate.shared().await?;
     call(state.store.clone(), |s| s.personalization_reset()).await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_get_feedback(
     state: State<'_, AppState>,
@@ -84,6 +91,7 @@ pub async fn personalization_get_feedback(
     })
     .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_set_feedback(
     state: State<'_, AppState>,
@@ -96,6 +104,7 @@ pub async fn personalization_set_feedback(
     })
     .await
 }
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn personalization_recommendations(
     state: State<'_, AppState>,

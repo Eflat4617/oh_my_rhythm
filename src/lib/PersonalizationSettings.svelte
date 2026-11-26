@@ -4,8 +4,10 @@
   import type { PersonalInterest, PersonalInterestInput, PersonalizationSnapshot } from './types';
   import { archiveError } from './archive-format';
   import { confirmAction } from './confirm';
+  import { privacyText } from './device-sync';
   import Hint from './Hint.svelte';
   import Popover from './Popover.svelte';
+  import { isAndroid } from './platform';
 
   type Polarity = PersonalInterest['polarity'];
   // `compact` (the setup flow) shows only the profile and explicit interests.
@@ -104,7 +106,7 @@
     try {
       confirmed = await confirmAction(interest.origin === 'learned'
         ? `학습된 관심사 '${interest.name}'을(를) 삭제할까요?\n\n지금까지의 저장·관심 표시 기록만으로는 다시 만들어지지 않습니다. 보관한 공지와 피드백은 그대로 유지됩니다.`
-        : `관심사 '${interest.name}'을(를) 삭제할까요? 추천에서 이 관심사를 더 이상 반영하지 않습니다. 보관한 공지는 그대로 유지됩니다.`, '삭제');
+        : `관심사 '${interest.name}'을(를) 삭제할까요? 추천에서 이 관심사를 더 이상 반영하지 않습니다. 기기 동기화를 켜 두었다면 다른 기기에서도 지워집니다. 보관한 공지는 그대로 유지됩니다.`, '삭제');
     } catch (reason) {
       error = `${archiveError(reason)} 확인 창을 열지 못해 삭제하지 않았습니다.`;
       return;
@@ -116,7 +118,7 @@
   async function resetPersonalization() {
     let confirmed: boolean;
     try {
-      confirmed = await confirmAction('개인화 프로필, 관심사, 학습된 기억과 공지별 피드백을 모두 지울까요? 지운 내용은 되돌릴 수 없습니다.\n\n보관한 공지, 읽음·저장 상태와 공지 분류 결과는 유지됩니다.', '초기화');
+      confirmed = await confirmAction('개인화 프로필, 관심사, 학습된 기억과 공지별 피드백을 모두 지울까요? 지운 내용은 되돌릴 수 없습니다. 기기 동기화를 켜 두었다면 프로필, 직접 넣은 관심사와 공지별 피드백은 다른 기기에서도 지워집니다.\n\n보관한 공지, 읽음·저장 상태와 공지 분류 결과는 유지됩니다.', '초기화');
     } catch (reason) {
       error = `${archiveError(reason)} 확인 창을 열지 못해 초기화하지 않았습니다.`;
       return;
@@ -162,7 +164,7 @@
   {#each list as interest (interest.id)}
     <li>
       <button class="interest-chip" class:learned={interest.origin === 'learned'} popovertarget={`interest-${interest.id}`} aria-label={`${interest.name} ${interest.origin === 'learned' ? '학습된 관심사' : label} 수정`} disabled={resetPending} onclick={() => edit(interest)}>{interest.name}</button>
-      <Popover id={`interest-${interest.id}`} label={`${interest.name} 수정`} onclose={() => { if (editingId === interest.id) editingId = null; }}>
+      <Popover sheet={isAndroid} id={`interest-${interest.id}`} label={`${interest.name} 수정`} onclose={() => { if (editingId === interest.id) editingId = null; }}>
         {#if editingId === interest.id}
           {#if interest.origin === 'learned'}<p class="popover-title">학습된 관심사 · 근거 {interest.evidence_count}건</p>{#if interest.evidence_summary}<p>{interest.evidence_summary}</p>{/if}{/if}
           <label class="popover-field">이름<input data-autofocus bind:value={name} maxlength="80" oninput={draftChanged} /></label>
@@ -197,7 +199,7 @@
       </div>
     </div>
 
-    <div class="settings-group-title"><h3>관심 분야</h3><Hint label="관심 분야">추천 순위에만 쓰이며 이 기기에만 저장됩니다. 주제를 눌러 별칭과 우선순위를 바꿀 수 있습니다. 학습된 관심사는 저장하거나 관심 표시한 서로 다른 공지가 쌓이면 생기고, 근거는 180일 뒤 만료됩니다. 삭제한 관심사는 과거 행동만으로 다시 생기지 않습니다.</Hint></div>
+    <div class="settings-group-title"><h3>관심 분야</h3><Hint label="관심 분야">추천 순위에만 쓰입니다. {privacyText.off} 기기 동기화를 켜면 직접 넣은 관심사는 Rhythm 계정의 서버로 가고, 학습된 관심사는 기기마다 따로 생깁니다. 주제를 눌러 별칭과 우선순위를 바꿀 수 있습니다. 학습된 관심사는 저장하거나 관심 표시한 서로 다른 공지가 쌓이면 생기고, 근거는 180일 뒤 만료됩니다. 삭제한 관심사는 과거 행동만으로 다시 생기지 않습니다.</Hint></div>
     <div class="settings-group">
       {#each [['positive', '관심'], ['negative', '관심 없음']] as [direction, label]}
         {@const items = explicit.filter((interest) => interest.polarity === direction)}

@@ -117,7 +117,10 @@ mod macos {
 
 /// Reads the operating system's notification authorization without prompting.
 /// On Windows this is notification availability plus installed protocol
-/// ownership; other non-macOS hosts report unavailable.
+/// ownership; Android reads the app's notification permission
+/// (`POST_NOTIFICATIONS`, or the app's switch before Android 13); Linux has
+/// no permission and answers `authorized` while the desktop's notification
+/// server answers (DECISIONS D79); other hosts report unavailable.
 pub(crate) async fn notification_authorization_status() -> String {
     #[cfg(target_os = "macos")]
     {
@@ -127,14 +130,28 @@ pub(crate) async fn notification_authorization_status() -> String {
     {
         crate::proactive::windows_notification::authorization().to_owned()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "android")]
+    {
+        crate::proactive::android_authorization(&crate::proactive::android_permission_state().await)
+            .to_owned()
+    }
+    #[cfg(all(target_os = "linux", feature = "app"))]
+    {
+        crate::proactive::linux_authorization().await.to_owned()
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        windows,
+        target_os = "android",
+        all(target_os = "linux", feature = "app")
+    )))]
     {
         "unavailable".to_owned()
     }
 }
 
 /// Tauri command for checking native notification authorization without prompting.
-#[tauri::command]
+#[cfg_attr(feature = "app", tauri::command)]
 pub(crate) async fn notification_authorization() -> String {
     notification_authorization_status().await
 }
@@ -147,8 +164,11 @@ pub(crate) struct NotificationConnectionResult {
 
 /// Invoked only by an explicit user action. macOS asks for authorization;
 /// Windows has no prompt, so it checks the installed connection and sends one
-/// test notification without changing Windows settings.
-#[tauri::command]
+/// test notification without changing Windows settings. Android 13+ asks for
+/// `POST_NOTIFICATIONS`; earlier versions answer with the app's switch.
+/// Linux has nothing to ask: it answers with the server's state and shows
+/// nothing (the settings show no button there).
+#[cfg_attr(feature = "app", tauri::command)]
 pub(crate) async fn notification_request_permission() -> Result<NotificationConnectionResult, String>
 {
     #[cfg(target_os = "macos")]
@@ -162,7 +182,25 @@ pub(crate) async fn notification_request_permission() -> Result<NotificationConn
         .map_err(|_| "알림 연결을 확인하지 못했습니다.".to_string())??;
         (status.to_owned(), requested)
     };
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "android")]
+    let (status, test_notification_requested) = (
+        crate::proactive::android_authorization(
+            &crate::proactive::android_request_permission().await,
+        )
+        .to_owned(),
+        false,
+    );
+    #[cfg(all(target_os = "linux", feature = "app"))]
+    let (status, test_notification_requested) = (
+        crate::proactive::linux_authorization().await.to_owned(),
+        false,
+    );
+    #[cfg(not(any(
+        target_os = "macos",
+        windows,
+        target_os = "android",
+        all(target_os = "linux", feature = "app")
+    )))]
     let (status, test_notification_requested) = ("unavailable".to_owned(), false);
     Ok(NotificationConnectionResult {
         status,
@@ -170,8 +208,59 @@ pub(crate) async fn notification_request_permission() -> Result<NotificationConn
     })
 }
 
+/// What the OS holds of this app's scheduled notifications. Only Android
+/// hands reminders to the OS ahead of time (PHASE6-PLAN §2.4); the desktop
+/// sends them while the app runs.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+pub(crate) struct NotificationSchedule {
+    /// Whether this platform schedules reminders with the OS.
+    supported: bool,
+    /// How many notifications the OS holds for the next seven days.
+    scheduled: usize,
+    /// Whether they show on time; false on an Android 12+ phone that refuses
+    /// exact alarms, where they can come a few minutes late. `None` where it
+    /// does not apply or cannot be read.
+    exact: Option<bool>,
+}
+
+/// For the notification settings: "예약된 알림 N개" and whether they come on
+/// time. Reads only; nothing is asked of the person.
+#[cfg_attr(feature = "app", tauri::command)]
+pub(crate) async fn notification_schedule_status() -> Result<NotificationSchedule, String> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(NotificationSchedule {
+            supported: true,
+            scheduled: crate::proactive::android_scheduled().await?,
+            exact: crate::proactive::android_exact_alarms(),
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(NotificationSchedule {
+            supported: false,
+            scheduled: 0,
+            exact: None,
+        })
+    }
+}
+
 #[cfg(all(test, not(any(target_os = "macos", windows))))]
 mod tests {
+    #[tokio::test]
+    async fn the_desktop_schedules_nothing_with_the_os() {
+        assert_eq!(
+            super::notification_schedule_status().await.unwrap(),
+            super::NotificationSchedule {
+                supported: false,
+                scheduled: 0,
+                exact: None,
+            }
+        );
+    }
+
+    // On Linux this is the state without the notifier, which only the app sets
+    // up (`proactive::notifier_linux`): the tests never reach a session bus.
     #[tokio::test]
     async fn notification_permission_is_unavailable_off_supported_platforms() {
         assert_eq!(

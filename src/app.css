@@ -215,6 +215,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The focus row (집중 중 · title · time) truncates its title rather than widening the sidebar's grid. */
+.focus-row {
+  min-width: 0;
+}
+
+/* 기기 동기화's one line while it needs the person (고르기 필요, 멈춤, …): the same truncation, a danger icon. */
+.device-sync-row {
+  min-width: 0;
+}
+
+.device-sync-row svg {
+  color: var(--danger);
+}
+
 .sync-line svg {
   flex-shrink: 0;
   animation: spin 1.4s linear infinite;
@@ -2197,38 +2211,140 @@ mark {
   color: var(--secondary);
 }
 
+/* 나를 위한 소식's one line on swiping, under the heading's note. */
+.pane-heading .pick-hint {
+  flex-basis: 100%;
+}
+
 .pane-heading .text-button {
   margin-left: auto;
 }
 
+/* 나를 위한 소식's cards (PickCard.svelte, task F1): a bordered face on the page colour, which
+   slides sideways over what a swipe would do. */
 .pick-list {
+  display: grid;
+  gap: 8px;
   list-style: none;
-  margin: 0;
+  margin: 10px 0 0;
   padding: 0;
 }
 
 .pick-list>li {
   position: relative;
-  display: flex;
-  align-items: center;
-  border-bottom: 1px solid var(--line);
 }
 
-/* One line per pick: the title truncates and the board and date stay on the trailing edge. */
+.pick-card {
+  position: relative;
+  isolation: isolate;
+}
+
+.pick-face {
+  position: relative;
+  z-index: 1;
+  padding: 10px 12px 11px 24px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  /* The page keeps its vertical scroll; only a sideways drag is the card's. */
+  touch-action: pan-y pinch-zoom;
+}
+
+.pick-card.is-dragging .pick-face {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* The title line: the title truncates and the board and date stay on the trailing edge. */
 .pick-open {
-  flex: 1;
-  min-width: 0;
   display: grid;
   grid-template-columns: minmax(0,1fr) auto;
   align-items: center;
   gap: 12px;
-  margin: 2px 0;
-  padding: 6px 10px 6px 20px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
   background: transparent;
   text-align: left;
   color: var(--text);
+}
+
+/* The whole card opens the notice and carries its focus ring; the feedback buttons sit above it. */
+.pick-open::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 8px;
+}
+
+.pick-open:focus-visible {
+  outline: none;
+}
+
+.pick-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The start of the body, two lines at most. */
+.pick-excerpt {
+  display: -webkit-box;
+  margin: 3px 0 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--secondary);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* What releasing would do, uncovered at the side the card moves away from. */
+.pick-reveal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--pane);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.pick-reveal.to-not-interested {
+  justify-content: flex-end;
+}
+
+.pick-reveal.armed {
+  border-color: var(--soft);
+  background: var(--soft);
+  color: var(--accent);
+}
+
+/* Under reduced motion the card stays put and the side shows as a tag over its edge. */
+.pick-card.is-still .pick-reveal {
+  inset: 50% auto auto 8px;
+  z-index: 2;
+  padding: 3px 10px;
+  border-color: var(--line-strong);
+  background: var(--surface);
+  translate: 0 -50%;
+}
+
+.pick-card.is-still .pick-reveal.to-not-interested {
+  inset: 50% 8px auto auto;
+}
+
+.pick-card.is-still .pick-reveal.armed {
+  border-color: var(--accent);
+  background: var(--soft);
 }
 
 .pick-title {
@@ -2288,11 +2404,11 @@ mark {
 
 .recommendation-actions {
   position: absolute;
-  top: 50%;
-  right: 6px;
+  top: 7px;
+  right: 8px;
+  z-index: 1;
   display: flex;
   gap: 4px;
-  transform: translateY(-50%);
 }
 
 .chip {
@@ -2316,8 +2432,8 @@ mark {
   visibility: hidden;
 }
 
-.pick-list>li:hover .pick-open {
-  background: var(--hover);
+.pick-list>li:hover .pick-face {
+  background: linear-gradient(var(--hover), var(--hover)), var(--bg);
 }
 
 .chip:hover:not(:disabled) {
@@ -2466,6 +2582,77 @@ mark {
   background: repeating-linear-gradient(var(--muted) 0 3px, transparent 3px 6px);
 }
 
+/* 생활 정보: the school's academic calendar, a fact of the day rather than something to do. */
+.event-campus .event-bar {
+  background: var(--secondary);
+}
+
+.ai-mark.campus-mark {
+  border-color: transparent;
+  background: var(--hover);
+  color: var(--secondary);
+}
+
+/* Without the calendar to open, the row is not a control. */
+div.event-campus:hover {
+  background: transparent;
+}
+
+/* The dormitory's menu week, a post to open: the quietest bar. */
+.event-menu .event-bar {
+  background: var(--line-strong);
+}
+
+/* The 학생식당's menu, read text: 생활 정보's bar beside the title, the dishes and when they were read. */
+.event-cafeteria .event-bar {
+  grid-row: span 3;
+  background: var(--secondary);
+}
+
+div.event-cafeteria:hover {
+  background: transparent;
+}
+
+.cafeteria-dishes {
+  list-style: none;
+  margin: 1px 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.cafeteria-dishes li {
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.cafeteria-corner {
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.cafeteria-origin {
+  margin: 2px 6px 4px 17px;
+  font-size: 11.5px;
+  color: var(--secondary);
+}
+
+.cafeteria-origin summary {
+  cursor: pointer;
+  width: max-content;
+}
+
+.cafeteria-origin p {
+  margin: 4px 0 0;
+  white-space: pre-line;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .event-title {
   font-size: 12.5px;
   font-weight: 500;
@@ -2562,6 +2749,11 @@ main.with-week-pane {
   font-size: 11px;
   color: var(--secondary);
 }
+.day-more .day-more-link {
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
 
 .board-organization {
   padding: 6px 10px 1px 20px;
@@ -2588,3 +2780,800 @@ main.with-week-pane {
 .recommendation-empty { display: grid; justify-items: start; gap: 6px; padding: 14px 0; color: var(--secondary); font-size: 12px; }
 .recommendation-empty p { margin: 0; line-height: 1.8; }
 .notice-ai-preview { display: block; color: var(--secondary); font-size: 11px; line-height: 1.8; margin-top: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The phone shell (PHASE6-PLAN §2.1–2.2, DECISIONS D57, D58), Android only: main.ts marks the document
+   by platform, so no desktop window meets these rules at any width or zoom. Rhythm's tokens and shapes
+   stay; the controls follow Android: bottom tabs with 더 보기, the system back button, Settings as a
+   list of pages. Text is two steps larger (15 px body, 16 px row titles, a 22 px page title), the
+   shell's controls are at least 44 px, and what a pointer would reveal shows at once. The edges keep
+   clear of the status and navigation bars through --safe-*, from env() or, where the WebView reports
+   nothing, set on <html> by the Android side (PHASE6-PLAN K5). */
+/* The Android app sets --android-inset-* on <html> from the window's insets
+   (SystemInsets.kt): its WebView's env() has no bottom inset. */
+:root[data-form=phone] {
+  --safe-top: var(--android-inset-top, env(safe-area-inset-top, 0px));
+  --safe-right: var(--android-inset-right, env(safe-area-inset-right, 0px));
+  --safe-bottom: var(--android-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --safe-left: var(--android-inset-left, env(safe-area-inset-left, 0px));
+  --gutter: 16px;
+  --tab-bar: 56px;
+  font-size: 15px;
+}
+:root[data-form=phone] .app-shell {
+  --dock: calc(var(--tab-bar) + var(--safe-bottom));
+}
+/* The focus bar sits on the tabs while a session runs or is paused. */
+:root[data-form=phone] .app-shell.phone-focusing {
+  --dock: calc(var(--tab-bar) + 45px + var(--safe-bottom));
+}
+/* Content scrolls under the status bar's area, which keeps the page colour. */
+:root[data-form=phone] .app-shell::before {
+  content: '';
+  position: fixed;
+  z-index: 9;
+  inset: 0 0 auto;
+  height: var(--safe-top);
+  background: var(--bg);
+}
+:root[data-form=phone] main,
+:root[data-form=phone] main.with-week-pane {
+  margin-left: 0;
+  width: 100%;
+  padding: calc(var(--safe-top) + 14px) calc(var(--gutter) + var(--safe-right)) calc(var(--dock) + 28px) calc(var(--gutter) + var(--safe-left));
+}
+/* The title bar: the page title, with ‹ before it on a settings page. */
+:root[data-form=phone] .page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 2px;
+  padding-bottom: 14px;
+}
+:root[data-form=phone] .page-header h1 {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+:root[data-form=phone] .page-header p {
+  flex-basis: 100%;
+  font-size: 14px;
+}
+:root[data-form=phone] .phone-back {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: -12px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--accent);
+}
+/* The dock: the focus bar, then the tabs, above the navigation bar's area. */
+:root[data-form=phone] .phone-dock {
+  position: fixed;
+  z-index: 8;
+  inset: auto 0 0;
+  padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+  background: var(--sidebar);
+  border-top: 1px solid var(--line);
+}
+:root[data-form=phone] .phone-focus {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 var(--gutter);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--pane);
+  font-size: 14px;
+  text-align: left;
+  color: var(--text);
+}
+:root[data-form=phone] .phone-focus svg {
+  color: var(--accent);
+}
+:root[data-form=phone] .phone-tabs ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--tabs, 5), minmax(0, 1fr));
+}
+:root[data-form=phone] .phone-tab {
+  width: 100%;
+  min-height: var(--tab-bar);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--secondary);
+}
+:root[data-form=phone] .phone-tab-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 28px;
+  border-radius: 14px;
+  color: var(--accent);
+  transition: background .15s;
+}
+:root[data-form=phone] .phone-tab.active {
+  font-weight: 600;
+  color: var(--text);
+}
+:root[data-form=phone] .phone-tab.active .phone-tab-mark {
+  background: var(--soft);
+}
+:root[data-form=phone] .phone-tab-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-form=phone] .phone-tab-count {
+  position: absolute;
+  top: -5px;
+  left: calc(50% + 9px);
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--sidebar);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+/* 기기 동기화 needs the person: its line is in 더 보기, which the tab marks (the line says why). */
+:root[data-form=phone] .phone-tab-alert {
+  position: absolute;
+  top: 0;
+  right: 11px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--sidebar);
+  border-radius: 50%;
+  background: var(--danger);
+}
+/* 더 보기: a sheet from the bottom over the dimmed page, with the sidebar's other rows. */
+:root[data-form=phone] .more-sheet {
+  inset: auto 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: calc(100% - var(--safe-top) - 48px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+  color: var(--text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+:root[data-form=phone] .more-sheet::backdrop {
+  background: rgb(0 0 0 / .32);
+}
+:root[data-form=phone] .more-sheet-body {
+  padding: 0 calc(12px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(12px + var(--safe-left));
+}
+:root[data-form=phone] .more-sheet-head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 0 6px 12px;
+  background: var(--surface);
+}
+:root[data-form=phone] .more-sheet-head h2 {
+  font-size: 17px;
+  font-weight: 650;
+}
+:root[data-form=phone] .more-sheet-close {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--secondary);
+}
+:root[data-form=phone] .more-sheet nav {
+  display: grid;
+  gap: 2px;
+}
+:root[data-form=phone] .more-sheet .source-item {
+  min-height: 48px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+:root[data-form=phone] .more-sheet .board.source-item {
+  padding-left: 24px;
+}
+:root[data-form=phone] .more-sheet .source-item.quiet {
+  display: flex;
+  font-size: 14px;
+}
+:root[data-form=phone] .more-sheet .source-group-heading {
+  display: block;
+  margin: 16px 12px 4px;
+  font-size: 13px;
+}
+:root[data-form=phone] .more-sheet .board-organization {
+  display: block;
+  padding: 8px 12px 2px 24px;
+  font-size: 12px;
+}
+/* The rows reuse the sidebar's, whose labels the narrow sidebar folds away below 800 px. */
+:root[data-form=phone] :is(.more-sheet, .phone-focus) .source-label {
+  position: static;
+  width: auto;
+  height: auto;
+  clip: auto;
+}
+:root[data-form=phone] :is(.more-sheet, .phone-focus) .count {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  font-size: 13px;
+}
+:root[data-form=phone] .more-sheet-bottom {
+  display: grid;
+  gap: 2px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+:root[data-form=phone] .more-sheet .sync-line {
+  justify-content: flex-start;
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+:root[data-form=phone] .more-sheet .sync-line span {
+  display: inline;
+}
+/* Settings: the panes as one grouped list, each opening as its own page under the title bar. */
+:root[data-form=phone] .settings-layout {
+  display: block;
+  padding-top: 0;
+}
+:root[data-form=phone] .settings-nav {
+  position: static;
+  padding: 0;
+  border: 0;
+}
+:root[data-form=phone] .settings-nav ul {
+  display: block;
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+:root[data-form=phone] .settings-nav li+li {
+  border-top: 1px solid var(--line);
+}
+:root[data-form=phone] .pane-item {
+  width: 100%;
+  min-height: 52px;
+  gap: 12px;
+  padding: 0 10px 0 14px;
+  border-radius: 0;
+  font-size: 15px;
+  white-space: normal;
+}
+:root[data-form=phone] .pane-item>span {
+  flex: 1;
+  min-width: 0;
+}
+:root[data-form=phone] .pane-item>svg:last-child {
+  color: var(--muted);
+}
+:root[data-form=phone] .settings-pane {
+  max-width: none;
+}
+/* The title bar names the pane; its heading stays for focus and screen readers. */
+:root[data-form=phone] .pane-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0,0,0,0);
+  white-space: nowrap;
+}
+:root[data-form=phone] .settings-row {
+  min-height: 52px;
+}
+/* The narrow layout's row-label basis is a width; in a stacked (column) row it would be a height. */
+:root[data-form=phone] .settings-row.stacked > .row-label {
+  flex: none;
+}
+:root[data-form=phone] :is(.row-label, .row-label h4, .settings-group-title) {
+  font-size: 15px;
+}
+:root[data-form=phone] .row-detail {
+  font-size: 13px;
+}
+/* The settings panes and the first-run flow, whose body is a .settings-pane too (C32): every control
+   a thumb's size and the small print two steps up. */
+:root[data-form=phone] .settings-pane :is(.button, .text-button, summary) {
+  min-height: 44px;
+}
+:root[data-form=phone] .settings-pane .text-button {
+  min-width: 44px;
+  padding-inline: 8px;
+}
+:root[data-form=phone] .settings-pane .button.small {
+  padding-inline: 14px;
+}
+:root[data-form=phone] .settings-pane :is(input:not([type=checkbox], [type=radio]), select) {
+  min-height: 44px;
+}
+:root[data-form=phone] .settings-pane :is(input[type=checkbox], input[type=radio]) {
+  width: 20px;
+  height: 20px;
+}
+:root[data-form=phone] .settings-pane .segmented button {
+  min-width: 56px;
+  min-height: 44px;
+  font-size: 15px;
+}
+/* A tap leaves :hover on the button touched: the chosen one keeps its own colour. */
+:root[data-form=phone] .settings-pane .segmented button.selected {
+  background: var(--surface);
+}
+:root[data-form=phone] .settings-pane summary {
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+}
+:root[data-form=phone] .settings-pane :is(.value, .manual-update, .collect-status, .muted, .archive-feedback, .archive-error, .loading) {
+  font-size: 14px;
+}
+:root[data-form=phone] .settings-pane :is(.footnote, .path) {
+  font-size: 13px;
+}
+:root[data-form=phone] .row-icon {
+  width: 44px;
+  height: 44px;
+}
+/* A switch: a 52 × 32 track inside a 44 px target. */
+:root[data-form=phone] .switch {
+  position: relative;
+  width: 52px;
+  height: 44px;
+  padding: 0 4px;
+  background: transparent;
+}
+:root[data-form=phone] .switch::before {
+  content: '';
+  position: absolute;
+  inset: 6px 0;
+  border-radius: 16px;
+  background: var(--line);
+  transition: background .15s;
+}
+:root[data-form=phone] .switch.on {
+  background: transparent;
+}
+:root[data-form=phone] .switch.on::before {
+  background: var(--accent);
+}
+:root[data-form=phone] .switch span {
+  position: relative;
+  width: 24px;
+  height: 24px;
+}
+:root[data-form=phone] .switch.on span {
+  transform: translateX(20px);
+}
+/* A tap leaves :hover on the button touched: a secondary button keeps its own colour. */
+:root[data-form=phone] :is(.settings-pane, .studium) .button.secondary:hover:not(:disabled) {
+  background: var(--surface);
+}
+/* ⓘ: a 44 px target around the same mark, which keeps the row's height. */
+:root[data-form=phone] .hint {
+  width: 44px;
+  height: 44px;
+  margin: -11px -11px -11px -4px;
+}
+/* A popover as a sheet from the bottom over the dimmed page (Popover.svelte's sheet): the ⓘ
+   explanations and the settings' editors. */
+:root[data-form=phone] .popover.sheet-popover {
+  inset: auto 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: calc(100% - var(--safe-top) - 48px);
+  padding: 12px calc(var(--gutter) + var(--safe-right)) calc(20px + var(--safe-bottom)) calc(var(--gutter) + var(--safe-left));
+  border: 0;
+  border-radius: 14px 14px 0 0;
+  box-shadow: none;
+  font-size: 15px;
+  line-height: 1.6;
+  overscroll-behavior: contain;
+}
+:root[data-form=phone] .popover.sheet-popover::backdrop {
+  background: rgb(0 0 0 / .32);
+}
+@starting-style {
+  :root[data-form=phone] .popover.sheet-popover:popover-open {
+    translate: 0 16px;
+  }
+}
+:root[data-form=phone] .sheet-popover-close {
+  float: right;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -6px -12px 0 8px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--secondary);
+}
+:root[data-form=phone] .sheet-popover .popover-title {
+  min-height: 32px;
+  margin-bottom: 6px;
+  font-size: 16px;
+}
+:root[data-form=phone] .sheet-popover :is(.popover-code, .popover-facts, .footnote) {
+  font-size: 14px;
+}
+:root[data-form=phone] .sheet-popover :is(.button, .text-button) {
+  min-height: 44px;
+}
+/* 방해 금지 시간: the switch beside its name, then 시작 and 끝 on a line each. */
+:root[data-form=phone] .quiet-hours .time-range {
+  order: 1;
+  flex: 1 1 100%;
+  display: grid;
+  gap: 8px;
+}
+:root[data-form=phone] .time-range-part {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+:root[data-form=phone] .time-range-part > span {
+  min-width: 2em;
+}
+:root[data-form=phone] .time-range .segmented {
+  width: auto;
+}
+/* First run: one column clear of the status bar, the step's actions kept at the bottom in reach. */
+:root[data-form=phone] .setup-flow {
+  padding: calc(var(--safe-top) + 16px) calc(var(--gutter) + var(--safe-right)) 0 calc(var(--gutter) + var(--safe-left));
+}
+:root[data-form=phone] .setup-column {
+  min-height: calc(100vh - var(--safe-top) - 16px);
+}
+:root[data-form=phone] .setup-flow .brand.brand {
+  padding-bottom: 14px;
+  font-size: 15px;
+}
+:root[data-form=phone] .setup-progress {
+  gap: 6px 14px;
+  margin-bottom: 20px;
+  font-size: 13px;
+}
+:root[data-form=phone] .setup-progress span {
+  width: 20px;
+  height: 20px;
+  font-size: 12px;
+}
+:root[data-form=phone] .setup-header h1 {
+  font-size: 22px;
+}
+:root[data-form=phone] .setup-footer {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  margin: 24px calc(-1 * var(--gutter)) 0;
+  padding: 10px var(--gutter) calc(10px + var(--safe-bottom));
+  background: var(--bg);
+}
+:root[data-form=phone] .setup-footer .button {
+  min-height: 48px;
+  padding-inline: 20px;
+  font-size: 16px;
+}
+:root[data-form=phone] .setup-footer .text-button {
+  min-height: 44px;
+  padding-inline: 8px;
+}
+/* 개인화: the chips and their editor a thumb's size. */
+:root[data-form=phone] .interest-chip {
+  min-height: 44px;
+  padding: 4px 16px;
+  border-radius: 22px;
+  font-size: 15px;
+}
+:root[data-form=phone] .settings-pane input.chip-input {
+  width: 128px;
+  min-height: 44px;
+  padding: 4px 16px;
+  border-radius: 22px;
+  font-size: 15px;
+}
+:root[data-form=phone] .settings-pane input.chip-input:focus {
+  width: 180px;
+}
+:root[data-form=phone] .popover-field {
+  font-size: 14px;
+}
+:root[data-form=phone] .sheet-popover :is(input:not([type=checkbox], [type=radio]), select) {
+  min-height: 44px;
+  font-size: 15px;
+}
+:root[data-form=phone] .sheet-popover .segmented button {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 15px;
+}
+:root[data-form=phone] .sheet-popover .segmented button.selected {
+  background: var(--surface);
+}
+/* 게시판: the tiles stay flat, their ⓘ a thumb's size. */
+:root[data-form=phone] .board-switch {
+  font-size: 15px;
+}
+:root[data-form=phone] .board-tile.on .board-switch,
+:root[data-form=phone] .board-group .board-tile.on .board-switch {
+  box-shadow: none;
+}
+:root[data-form=phone] .board-group .board-switch {
+  min-height: 48px;
+  padding-right: 48px;
+  font-size: 14px;
+}
+:root[data-form=phone] .board-info {
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+}
+:root[data-form=phone] .board-group .board-info {
+  top: 50%;
+  right: 2px;
+}
+:root[data-form=phone] .board-group-count {
+  font-size: 13px;
+}
+:root[data-form=phone] .board-group[data-level="3"] > .board-group-head .board-group-name {
+  font-size: 14px;
+}
+/* Type two steps up: 13 → 15 px for body text and buttons, 14 → 16 px for row titles and reading. */
+:root[data-form=phone] :is(.text-button, .button, .banner, .settings-pane input, .settings-pane select) {
+  font-size: 15px;
+}
+:root[data-form=phone] :is(.pick-title, .notice-title, .reader-body, .reader-plain) {
+  font-size: 16px;
+}
+/* A banner's 닫기, 다시 시도 and the like are a thumb's size too. */
+:root[data-form=phone] .banner .text-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+/* Without a pointer nothing waits for hover: the trash button and the feedback chips always show. */
+:root[data-form=phone] .notice-trash {
+  opacity: 1;
+}
+/* A card: the title on its own up to two lines, the board and date under it, three lines of the
+   body, then the feedback buttons along the bottom edge. */
+:root[data-form=phone] .pick-face {
+  padding: 12px 14px 4px 28px;
+}
+:root[data-form=phone] .pick-list>li:hover .pick-face {
+  background: var(--bg);
+}
+:root[data-form=phone] .pick-open {
+  grid-template-columns: minmax(0,1fr);
+  gap: 3px;
+}
+:root[data-form=phone] .pick-title {
+  white-space: normal;
+}
+:root[data-form=phone] .pick-title strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+:root[data-form=phone] .pick-meta {
+  justify-content: flex-start;
+  min-width: 0;
+  font-size: 13px;
+}
+:root[data-form=phone] .pick-excerpt {
+  margin-top: 6px;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  font-size: 14px;
+  line-height: 1.6;
+}
+:root[data-form=phone] .pick-reveal {
+  font-size: 15px;
+}
+:root[data-form=phone] .pick-list .chip {
+  min-height: 44px;
+  padding-inline: 14px;
+  font-size: 14px;
+}
+:root[data-form=phone] .pick-list>li .recommendation-actions {
+  position: relative;
+  inset: auto;
+  opacity: 1;
+  gap: 8px;
+  margin: 2px 0 0 -14px;
+  padding: 0;
+}
+:root[data-form=phone] .pick-list>li:is(:hover, :focus-within) .pick-meta {
+  visibility: visible;
+}
+:root[data-form=phone] .pick-hint {
+  font-size: 13px;
+}
+:root[data-form=phone] .save-notice {
+  right: calc(var(--gutter) + var(--safe-right));
+  bottom: calc(var(--dock) + 12px);
+  left: calc(var(--gutter) + var(--safe-left));
+  justify-content: center;
+  font-size: 14px;
+}
+
+/* Dialogs as full-screen sheets (PHASE6-PLAN §2.1, C31). A modal <dialog class="sheet"> fills the
+   screen: its title row (.sheet-head) holds the title (h2) and, at the trailing edge, the × that
+   SheetClose.svelte renders on the phone only (.sheet-close); the content (.sheet-body) scrolls; the
+   footer (.sheet-foot) stays at the bottom with the actions sharing its width, and the footer's own
+   닫기 or 취소 (.sheet-dismiss) gives way to the ×. A footer holding nothing else is not shown. Each
+   part keeps clear of the system bars. The desktop's dialogs carry the same classes and never meet
+   these rules; text a dialog sets in px is raised in that component's own phone rules. */
+:root[data-form=phone] dialog.sheet {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--surface);
+  overscroll-behavior: contain;
+}
+:root[data-form=phone] dialog.sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+:root[data-form=phone] .sheet-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 4px;
+  padding: calc(var(--safe-top) + 6px) calc(var(--gutter) + var(--safe-right)) 12px calc(var(--gutter) + var(--safe-left));
+  border-bottom: 1px solid var(--line);
+}
+:root[data-form=phone] .sheet-head > * {
+  grid-column: 1 / -1;
+}
+:root[data-form=phone] .sheet-head > h2 {
+  grid-row: 1;
+  grid-column: 1;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+:root[data-form=phone] .sheet-close {
+  grid-row: 1;
+  grid-column: 2;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -12px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--secondary);
+}
+:root[data-form=phone] .sheet-close:disabled {
+  opacity: .45;
+}
+/* A stepped flow's progress: one quiet row under the title. */
+:root[data-form=phone] .sheet-head .setup-steps {
+  gap: 4px 12px;
+  font-size: 13px;
+}
+:root[data-form=phone] .sheet-body {
+  flex: 1 1 auto;
+  padding: 16px calc(var(--gutter) + var(--safe-right)) 24px calc(var(--gutter) + var(--safe-left));
+  font-size: 15px;
+}
+:root[data-form=phone] .sheet-body :is(input:not([type=checkbox], [type=radio]), select) {
+  min-height: 44px;
+  font-size: 15px;
+}
+:root[data-form=phone] .sheet-body textarea {
+  font-size: 15px;
+}
+:root[data-form=phone] .sheet-body :is(input[type=checkbox], input[type=radio]) {
+  width: 20px;
+  height: 20px;
+}
+:root[data-form=phone] .sheet :is(.sheet-body, .sheet-foot) .text-button {
+  min-height: 44px;
+}
+:root[data-form=phone] .sheet-body :is(.field-label, .muted, .archive-error, .archive-feedback, .loading) {
+  font-size: 14px;
+}
+:root[data-form=phone] .sheet-body .footnote {
+  font-size: 13px;
+}
+:root[data-form=phone] .sheet-body .segmented button {
+  min-width: 56px;
+  min-height: 44px;
+  font-size: 15px;
+}
+/* A tap leaves :hover on the button touched: the chosen one keeps its own colour. */
+:root[data-form=phone] .sheet-body .segmented button.selected {
+  background: var(--surface);
+}
+:root[data-form=phone] .sheet-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  margin: 0;
+  padding: 10px calc(var(--gutter) + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(var(--gutter) + var(--safe-left));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+:root[data-form=phone] .sheet-foot > *,
+:root[data-form=phone] .sheet-foot .button {
+  flex: 1 1 auto;
+  margin: 0;
+}
+:root[data-form=phone] .sheet-foot .button {
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* A text button there (삭제) keeps its own width at the leading edge; spacers are not needed. */
+:root[data-form=phone] .sheet-foot > .text-button {
+  flex: 0 0 auto;
+  padding-inline: 12px;
+}
+:root[data-form=phone] .sheet-dismiss,
+:root[data-form=phone] .sheet-foot > :empty,
+:root[data-form=phone] .sheet-foot:not(:has(> :not(.sheet-dismiss, :empty))) {
+  display: none;
+}
+/* With no footer shown, the content's end keeps clear of the navigation bar itself. */
+:root[data-form=phone] dialog.sheet:not(:has(.sheet-foot > :not(.sheet-dismiss, :empty))) .sheet-body {
+  padding-bottom: calc(24px + var(--safe-bottom));
+}

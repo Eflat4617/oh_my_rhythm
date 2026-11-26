@@ -27,7 +27,10 @@ pub fn refresh_disk_space(mut hardware: Hardware, root: &Path) -> Hardware {
 // whether the bundled `llama-server` loads on Metal; the runtime status does.
 #[cfg(windows)]
 pub(super) const BACKEND_LABEL: &str = "CPU";
-#[cfg(not(windows))]
+// Linux ships only the CPU build too (DECISIONS D81).
+#[cfg(target_os = "linux")]
+pub(super) const BACKEND_LABEL: &str = "CPU";
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) const BACKEND_LABEL: &str = "작업 프로세스 빌드에 따름 · 가속 사용 여부 미확인";
 #[cfg(target_os = "macos")]
 pub(super) fn ram_bytes() -> u64 {
@@ -52,7 +55,9 @@ pub(super) fn ram_bytes() -> u64 {
         .map(|()| info.ullTotalPhys)
         .unwrap_or(0)
 }
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+pub(super) use super::hardware_linux::ram_bytes;
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub(super) fn ram_bytes() -> u64 {
     0
 }
@@ -68,7 +73,11 @@ pub(crate) fn available_space(root: &Path) -> Result<u64, String> {
             .map_err(|_| "사용 가능한 저장 공간을 확인하지 못했습니다.")?;
         Ok(available)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        super::hardware_android::available_space(root)
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         let output = std::process::Command::new("df")
             .arg("-Pk")

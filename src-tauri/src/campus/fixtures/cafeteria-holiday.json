@@ -1,0 +1,108 @@
+{
+  "statusCode": 200,
+  "responseMessage": "GET LIST SUCCESS",
+  "data": {
+    "pkId": 1,
+    "origin": "· 쌀 : 국내산<br>\n· 돼지<br>\n-앞다리 : 국내산<br>\n· 닭고기 : 국내산<br>\n· 김치<br>\n-배추 : 국내산<br>\n-고춧가루 : 국내산<br>\n<br>\n*식단은 사정에 따라 바뀔 수 있습니다 <br>\n<br>\n*(O)는 고기·해산물·유제품·달걀이 없는 음식입니다. <br>",
+    "menuList": [
+      {
+        "menuDate": "2031.09.29",
+        "menuInfo": [
+          {
+            "pkId": null,
+            "category": "천원의 아침밥",
+            "menu": "참치김치찌개\n계란말이*케첩\n콩나물무침(O)\n배추김치"
+          },
+          {
+            "pkId": null,
+            "category": "돈가스",
+            "menu": "(기본) 등심돈까스 / 치즈돈까스 / 고구마돈까스"
+          },
+          {
+            "pkId": null,
+            "category": "일품",
+            "menu": "[덮밥] 불고기덮밥*미소장국"
+          },
+          {
+            "pkId": null,
+            "category": "라면",
+            "menu": "일반라면, 치즈라면, 만두라면 (추가)공기밥"
+          },
+          {
+            "pkId": null,
+            "category": "우정한식",
+            "menu": "쌀밥\n순두부찌개\n닭갈비볶음\n시금치나물(O)\n양상추샐러드&드레싱\n깍두기"
+          }
+        ]
+      },
+      {
+        "menuDate": "2031.09.30",
+        "menuInfo": [
+          {
+            "pkId": null,
+            "category": "천원의 아침밥",
+            "menu": "미역국\n소시지야채볶음\n무생채(O)\n배추김치"
+          },
+          {
+            "pkId": null,
+            "category": "돈가스",
+            "menu": "(기본) 등심돈까스 / 치즈돈까스 / 고구마돈까스"
+          },
+          {
+            "pkId": null,
+            "category": "일품",
+            "menu": "[비빔] 산채비빔밥(O)*된장국"
+          },
+          {
+            "pkId": null,
+            "category": "라면",
+            "menu": "일반라면, 치즈라면, 만두라면 (추가)공기밥"
+          },
+          {
+            "pkId": null,
+            "category": "우정한식",
+            "menu": "쌀밥\n육개장\n고등어구이\n감자조림(O)\n오이무침(O)\n배추김치"
+          }
+        ]
+      },
+      {
+        "menuDate": "2031.10.01",
+        "menuInfo": [
+          {
+            "pkId": null,
+            "category": "천원의 아침밥",
+            "menu": "김치볶음밥\n유부장국\n단무지(O)"
+          },
+          {
+            "pkId": null,
+            "category": "돈가스",
+            "menu": "(기본) 등심돈까스 / 치즈돈까스 / 고구마돈까스"
+          },
+          {
+            "pkId": null,
+            "category": "일품",
+            "menu": "[면] 짜장면*탕수육"
+          },
+          {
+            "pkId": null,
+            "category": "라면",
+            "menu": "일반라면, 치즈라면, 만두라면 (추가)공기밥"
+          },
+          {
+            "pkId": null,
+            "category": "우정한식",
+            "menu": "쌀밥\n된장찌개\n제육볶음\n상추겉절이(O)\n깍두기"
+          }
+        ]
+      },
+      {
+        "menuDate": "2031.10.02",
+        "menuInfo": null
+      },
+      {
+        "menuDate": "2031.10.03",
+        "menuInfo": null
+      }
+    ]
+  }
+}

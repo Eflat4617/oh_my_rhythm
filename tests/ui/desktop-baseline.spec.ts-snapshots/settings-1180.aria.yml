@@ -1,0 +1,89 @@
+- link "본문으로 건너뛰기":
+  - /url: "#main"
+- complementary "주 메뉴":
+  - text: Rhythm
+  - navigation "기본 탐색":
+    - list:
+      - listitem:
+        - button "오늘"
+      - listitem:
+        - button "할 일": 할 일 오늘까지 할 일 1개
+      - listitem:
+        - button "노트"
+      - listitem:
+        - button "받은 소식": 받은 소식 읽지 않은 공지 3개
+      - listitem:
+        - button "탐색": 탐색 보관된 공지 3개
+      - listitem:
+        - button "보관함"
+      - listitem:
+        - button "기회"
+      - listitem:
+        - button "과제·마감"
+      - listitem:
+        - button "캘린더"
+      - listitem:
+        - button "휴지통"
+    - paragraph: 서강대학교 공지
+    - list "서강대학교 공지":
+      - listitem:
+        - button "소프트웨어융합대학 소식": 소식 읽지 않은 공지 3개
+    - paragraph: 사이버캠퍼스
+    - list "사이버캠퍼스":
+      - listitem:
+        - button "구독한 게시판 없음 · 설정"
+    - button "일시정지 · 발표 자료 만들기"
+    - status: /마지막 확인 \d+월 \d+일/
+    - button "설정"
+- main:
+  - heading "설정" [level=1]
+  - status
+  - navigation "설정 항목":
+    - list:
+      - listitem:
+        - button "확장 기능"
+      - listitem:
+        - button "일반"
+      - listitem:
+        - button "계획"
+      - listitem:
+        - button "게시판"
+      - listitem:
+        - button "사이버캠퍼스"
+      - listitem:
+        - button "개인화"
+      - listitem:
+        - button "AI"
+      - listitem:
+        - button "알림·백그라운드"
+      - listitem:
+        - button "기기 동기화"
+      - listitem:
+        - button "데이터 및 정보"
+  - region "확장 기능":
+    - heading "확장 기능" [level=2]
+    - paragraph: 켠 확장 기능만 메뉴, 오늘 화면과 설정에 나타납니다. 꺼도 보관한 공지, 저장한 항목과 설정은 그대로 남고 다시 켜면 이어서 쓸 수 있습니다.
+    - heading "정보원" [level=3]
+    - text: 서강대학교 공지 서강대학교 공지 설명
+    - switch "서강대학교 공지 사용 설정" [checked]
+    - text: 사이버캠퍼스 사이버캠퍼스 설명
+    - switch "사이버캠퍼스 사용 설정" [checked]
+    - heading "기능" [level=3]
+    - text: 탐색 탐색 설명
+    - switch "탐색 사용 설정" [checked]
+    - text: 보관함 보관함 설명
+    - switch "보관함 사용 설정" [checked]
+    - text: 나를 위한 소식 나를 위한 소식 설명
+    - switch "나를 위한 소식 사용 설정" [checked]
+    - text: 앞으로 7일 앞으로 7일 설명
+    - switch "앞으로 7일 사용 설정" [checked]
+    - text: 캘린더 캘린더 설명
+    - switch "캘린더 사용 설정" [checked]
+    - text: 계획 계획 설명
+    - switch "계획 사용 설정" [checked]
+    - text: AI 분류 AI 분류 설명
+    - switch "AI 분류 사용 설정" [checked]
+    - text: 알림·백그라운드 알림·백그라운드 설명
+    - switch "알림·백그라운드 사용 설정" [checked]
+    - text: 열람실 열람실 설명
+    - switch "열람실 사용 설정"

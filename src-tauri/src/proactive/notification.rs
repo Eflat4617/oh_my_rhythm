@@ -1,11 +1,11 @@
+use crate::host::SharedHost;
 use crate::storage::{
     proactive::{NotificationSensitivity, ProactiveEvent, ProactiveEventKind, ProactiveSettings},
     Store,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
 
-pub(super) const CANDIDATE_LIMIT: usize = 100;
+pub(crate) const CANDIDATE_LIMIT: usize = 100;
 
 pub const RATE_LIMIT: u32 = 3;
 pub const RATE_WINDOW_SECS: u64 = 600;
@@ -21,7 +21,7 @@ pub struct NotificationActivation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DeliveryItem {
+pub(crate) struct DeliveryItem {
     pub event_id: i64,
     pub document_id: i64,
     pub revision_id: i64,
@@ -32,7 +32,7 @@ pub(super) struct DeliveryItem {
     pub attempt_count: u32,
 }
 
-pub(super) fn eligible(
+pub(crate) fn eligible(
     sensitivity: NotificationSensitivity,
     score: &crate::storage::personalization::PersonalizationNotificationScore,
 ) -> bool {
@@ -69,9 +69,46 @@ pub(super) fn suppression_reason(
 
 /// Read and score revisions without claiming them. A policy or quiet-hours
 /// rejection must not consume the persistent dedupe identity.
+#[cfg(test)]
 pub(super) fn consider_candidates(
     store: &Store,
     settings: &ProactiveSettings,
+) -> Result<Vec<DeliveryItem>, String> {
+    consider_candidates_with(store, settings, ServerPushes::default())
+}
+
+/// What the account's server pushes this phone in its place (PHASE8-PLAN
+/// §2.6; B38, E1): nothing on a desktop, on a phone without push, or without
+/// a Rhythm 계정.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ServerPushes {
+    /// Its new 사이버캠퍼스 notices (B38).
+    pub(super) cybercampus: bool,
+    /// The feed's new notices (E1).
+    pub(super) feed: FeedNotices,
+}
+
+/// Who announces the feed's new notices to this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FeedNotices {
+    /// This device, from its own mirror.
+    #[default]
+    Here,
+    /// The account's server, from its shared feed: they are passed here.
+    Server,
+    /// Not known yet: a phone that takes the server's pushes before its
+    /// first round heard whether the server sends them. They wait, neither
+    /// shown nor passed, so none comes twice and none is lost.
+    Unheard,
+}
+
+/// As [`consider_candidates`]; what the account's server pushes this phone
+/// (`server`: its 사이버캠퍼스 notices, B38, and the feed's, E1) is passed here
+/// like an inactive source's: never shown, never later.
+pub(super) fn consider_candidates_with(
+    store: &Store,
+    settings: &ProactiveSettings,
+    server: ServerPushes,
 ) -> Result<Vec<DeliveryItem>, String> {
     if !settings.notifications_enabled {
         return Ok(Vec::new());
@@ -88,7 +125,15 @@ pub(super) fn consider_candidates(
         .collect::<std::collections::HashMap<_, _>>();
     let mut eligible_candidates = Vec::new();
     for candidate in candidates {
-        if !candidate.source_active {
+        // Public boards come only through the feed (#178).
+        let from_feed = candidate.source_id != crate::archive::cybercampus::SOURCE_ID;
+        if from_feed && server.feed == FeedNotices::Unheard {
+            continue;
+        }
+        if !candidate.source_active
+            || (server.cybercampus && !from_feed)
+            || (server.feed == FeedNotices::Server && from_feed)
+        {
             store.proactive_pass_inactive(&crate::storage::proactive::ProactiveEventKey {
                 document_id: candidate.document_id,
                 revision_id: candidate.revision_id,
@@ -139,7 +184,7 @@ pub(super) fn local_quiet(store: &Store, settings: &ProactiveSettings) -> Result
         .contains(store.proactive_local_minutes()?))
 }
 
-pub(super) fn digest_text(items: &[DeliveryItem]) -> Option<(String, String)> {
+pub(crate) fn digest_text(items: &[DeliveryItem]) -> Option<(String, String)> {
     let first = items.first()?;
     let title = if items.len() == 1 {
         "새 소식이 도착했습니다".to_string()
@@ -159,7 +204,12 @@ pub(super) fn digest_text(items: &[DeliveryItem]) -> Option<(String, String)> {
     Some((title, body))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "android",
+    all(target_os = "linux", feature = "app"),
+    test
+))]
 pub(super) fn activation_for_items(items: &[DeliveryItem]) -> Option<NotificationActivation> {
     let first = items.first()?;
     Some(NotificationActivation {
@@ -177,7 +227,7 @@ pub(super) fn activation_for_items(items: &[DeliveryItem]) -> Option<Notificatio
 
 #[cfg(target_os = "macos")]
 pub(super) async fn show_digest(
-    app: &AppHandle,
+    app: &SharedHost,
     items: &[DeliveryItem],
 ) -> Result<Option<mac_usernotifications::NotificationHandle>, String> {
     use std::time::Duration;
@@ -197,6 +247,6 @@ pub(super) async fn show_digest(
         .map(Some)
         .map_err(|error| error.to_string())
 }
-pub(super) fn emit_activation(app: &AppHandle, activation: NotificationActivation) {
+pub(super) fn emit_activation(app: &SharedHost, activation: NotificationActivation) {
     let _ = app.emit("proactive://notification-clicked", activation);
 }

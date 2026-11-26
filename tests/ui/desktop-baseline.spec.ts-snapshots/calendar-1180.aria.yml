@@ -1,0 +1,138 @@
+- link "본문으로 건너뛰기":
+  - /url: "#main"
+- complementary "주 메뉴":
+  - text: Rhythm
+  - navigation "기본 탐색":
+    - list:
+      - listitem:
+        - button "오늘"
+      - listitem:
+        - button "할 일": 할 일 오늘까지 할 일 1개
+      - listitem:
+        - button "노트"
+      - listitem:
+        - button "받은 소식": 받은 소식 읽지 않은 공지 3개
+      - listitem:
+        - button "탐색": 탐색 보관된 공지 3개
+      - listitem:
+        - button "보관함"
+      - listitem:
+        - button "기회"
+      - listitem:
+        - button "과제·마감"
+      - listitem:
+        - button "캘린더"
+      - listitem:
+        - button "휴지통"
+    - paragraph: 서강대학교 공지
+    - list "서강대학교 공지":
+      - listitem:
+        - button "소프트웨어융합대학 소식": 소식 읽지 않은 공지 3개
+    - paragraph: 사이버캠퍼스
+    - list "사이버캠퍼스":
+      - listitem:
+        - button "구독한 게시판 없음 · 설정"
+    - button "일시정지 · 발표 자료 만들기"
+    - status: /마지막 확인 \d+월 \d+일/
+    - button "설정"
+- main:
+  - heading "캘린더" [level=1]
+  - status
+  - region /\d+년 \d+월/:
+    - heading /\d+년 \d+월/ [level=2]
+    - button "이전 달"
+    - button "오늘로 이동"
+    - button "다음 달"
+    - button "내보내기"
+    - checkbox "모든 공지의 마감 표시"
+    - text: 모든 공지의 마감 표시 저장한 공지의 본문에서 찾은 날짜를 표시합니다. 찾은 날짜는 틀릴 수 있으니 원문에서 확인하세요.
+    - grid /\d+년 \d+월/:
+      - row "일 월 화 수 목 금 토":
+        - columnheader "일"
+        - columnheader "월"
+        - columnheader "화"
+        - columnheader "수"
+        - columnheader "목"
+        - columnheader "금"
+        - columnheader "토"
+      - row /\d+월 1일 일요일 \d+월 2일 월요일 \d+월 3일 화요일 \d+월 4일 수요일 \d+월 5일 목요일 \d+월 6일 금요일 \d+월 7일 토요일/:
+        - gridcell /\d+월 1일 일요일/:
+          - button /\d+월 1일 일요일/
+        - gridcell /\d+월 2일 월요일/:
+          - button /\d+월 2일 월요일/
+        - gridcell /\d+월 3일 화요일/:
+          - button /\d+월 3일 화요일/
+        - gridcell /\d+월 4일 수요일/:
+          - button /\d+월 4일 수요일/
+        - gridcell /\d+월 5일 목요일/:
+          - button /\d+월 5일 목요일/
+        - gridcell /\d+월 6일 금요일/:
+          - button /\d+월 6일 금요일/
+        - gridcell /\d+월 7일 토요일/:
+          - button /\d+월 7일 토요일/
+      - row /\d+월 8일 일요일 \d+월 9일 월요일 \d+월 \d+일 화요일 \d+월 \d+일 수요일 \d+월 \d+일 목요일 \d+월 \d+일 금요일 \d+월 \d+일 토요일/:
+        - gridcell /\d+월 8일 일요일/:
+          - button /\d+월 8일 일요일/
+        - gridcell /\d+월 9일 월요일/:
+          - button /\d+월 9일 월요일/
+        - gridcell /\d+월 \d+일 화요일/:
+          - button /\d+월 \d+일 화요일/
+        - gridcell /\d+월 \d+일 수요일/:
+          - button /\d+월 \d+일 수요일/
+        - gridcell /\d+월 \d+일 목요일/:
+          - button /\d+월 \d+일 목요일/
+        - gridcell /\d+월 \d+일 금요일/:
+          - button /\d+월 \d+일 금요일/
+        - gridcell /\d+월 \d+일 토요일/:
+          - button /\d+월 \d+일 토요일/
+      - row /\d+월 \d+일 일요일 \d+월 \d+일 월요일 \d+월 \d+일 화요일 \d+월 \d+일 수요일 \d+월 \d+일 목요일 \d+월 \d+일 금요일 \d+월 \d+일 토요일/:
+        - gridcell /\d+월 \d+일 일요일/:
+          - button /\d+월 \d+일 일요일/
+        - gridcell /\d+월 \d+일 월요일/:
+          - button /\d+월 \d+일 월요일/
+        - gridcell /\d+월 \d+일 화요일/:
+          - button /\d+월 \d+일 화요일/
+        - gridcell /\d+월 \d+일 수요일/:
+          - button /\d+월 \d+일 수요일/
+        - gridcell /\d+월 \d+일 목요일/:
+          - button /\d+월 \d+일 목요일/
+        - gridcell /\d+월 \d+일 금요일/:
+          - button /\d+월 \d+일 금요일/
+        - gridcell /\d+월 \d+일 토요일/:
+          - button /\d+월 \d+일 토요일/
+      - row /\d+월 \d+일 일요일 \d+월 \d+일 월요일 \d+월 \d+일 화요일, 오늘 \d+월 \d+일 수요일 \d+월 \d+일 목요일 \d+월 \d+일 금요일 \d+월 \d+일 토요일/:
+        - gridcell /\d+월 \d+일 일요일/:
+          - button /\d+월 \d+일 일요일/
+        - gridcell /\d+월 \d+일 월요일/:
+          - button /\d+월 \d+일 월요일/
+        - gridcell /\d+월 \d+일 화요일, 오늘/ [selected]:
+          - button /\d+월 \d+일 화요일, 오늘/
+        - gridcell /\d+월 \d+일 수요일/:
+          - button /\d+월 \d+일 수요일/
+        - gridcell /\d+월 \d+일 목요일/:
+          - button /\d+월 \d+일 목요일/
+        - gridcell /\d+월 \d+일 금요일/:
+          - button /\d+월 \d+일 금요일/
+        - gridcell /\d+월 \d+일 토요일/:
+          - button /\d+월 \d+일 토요일/
+      - row /\d+월 \d+일 일요일 \d+월 \d+일 월요일 \d+월 1일 화요일 \d+월 2일 수요일 \d+월 3일 목요일 \d+월 4일 금요일 \d+월 5일 토요일/:
+        - gridcell /\d+월 \d+일 일요일/:
+          - button /\d+월 \d+일 일요일/
+        - gridcell /\d+월 \d+일 월요일/:
+          - button /\d+월 \d+일 월요일/
+        - gridcell /\d+월 1일 화요일/:
+          - button /\d+월 1일 화요일/
+        - gridcell /\d+월 2일 수요일/:
+          - button /\d+월 2일 수요일/
+        - gridcell /\d+월 3일 목요일/:
+          - button /\d+월 3일 목요일/
+        - gridcell /\d+월 4일 금요일/:
+          - button /\d+월 4일 금요일/
+        - gridcell /\d+월 5일 토요일/:
+          - button /\d+월 5일 토요일/
+  - region /\d+월 \d+일 화요일· 오늘/:
+    - heading /\d+월 \d+일 화요일· 오늘/ [level=2]
+    - button "약속 추가"
+    - button "할 일 추가"
+    - list /\d+월 \d+일 일정/:
+      - listitem: 일정 없음

@@ -1,6 +1,7 @@
-//! Restore: staging validation, model inventory reconciliation, the durable
-//! journal and next-launch recovery.
+//! Restore: staging validation, model inventory reconciliation, this
+//! device's sync identity, the durable journal and next-launch recovery.
 use super::*;
+use crate::storage::device_sync::KeptDeviceSync;
 
 pub(super) fn staged_resource_names(
     root: &Path,
@@ -82,6 +83,7 @@ pub(super) fn validate_staged_database_cancellable(
     if schema < 2 {
         return Err("이 백업의 데이터베이스 버전은 지원하지 않습니다.".into());
     }
+    check_planner_schema(&connection, schema)?;
     let documents: i64 = connection
         .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
         .map_err(|_| "백업 공지 수를 확인하지 못했습니다.")?;
@@ -482,6 +484,12 @@ pub(super) struct RestoreJournal {
     /// only in historical Unix journals.
     #[serde(default)]
     pub(super) database_sha256: Option<String>,
+    /// This device's sync identity and pairing, for a backup from before
+    /// device sync (055) whose file has no table to keep them in yet: the
+    /// next launch writes them once the store has made the tables
+    /// ([`keep_device_sync`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) device_sync: Option<KeptDeviceSync>,
 }
 pub(super) const STAGING: &str = ".rhythm-restore-staging";
 pub(super) const JOURNAL: &str = ".rhythm-restore-journal.json";
@@ -558,6 +566,9 @@ pub(super) fn mark_restore_complete(previous: &Path, previous_name: &str) -> Res
     Ok(())
 }
 
+/// The journal of a restore that carries no device sync identity, for the
+/// tests: the app writes [`write_journal_carrying`].
+#[cfg(test)]
 pub(super) fn write_journal(
     root: &Path,
     previous: &str,
@@ -566,11 +577,24 @@ pub(super) fn write_journal(
 ) -> Result<(), String> {
     write_journal_with_sync(root, previous, had_resources, preview, sync_directory)
 }
+#[cfg(test)]
 pub(super) fn write_journal_with_sync(
     root: &Path,
     previous: &str,
     had_resources: bool,
     preview: &BackupPreview,
+    sync: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    write_journal_carrying(root, previous, had_resources, preview, None, sync)
+}
+/// The journal, carrying this device's sync identity when the staged file
+/// could not hold it ([`keep_device_sync`]).
+pub(super) fn write_journal_carrying(
+    root: &Path,
+    previous: &str,
+    had_resources: bool,
+    preview: &BackupPreview,
+    device_sync: Option<&KeptDeviceSync>,
     sync: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let temp = root.join(".rhythm-restore-journal.tmp");
@@ -589,6 +613,7 @@ pub(super) fn write_journal_with_sync(
         documents: preview.documents,
         resources: preview.resources,
         database_sha256,
+        device_sync: device_sync.cloned(),
     })
     .map_err(|_| "복원 상태를 기록하지 못했습니다.")?;
     let mut file = std::fs::OpenOptions::new()
@@ -603,6 +628,12 @@ pub(super) fn write_journal_with_sync(
     restore_rename(&temp, &root.join(JOURNAL)).map_err(|_| "복원 상태를 확정하지 못했습니다.")?;
     sync(root)
 }
+/// Moves a finished archive (written and synced next to `destination`) to
+/// `destination` without ever replacing a file there, also one another
+/// process made a moment before, and so that the name only shows a whole
+/// archive: `MoveFileExW` without replace on Windows, a hard link elsewhere
+/// (the caller removes the temporary name). Android refuses hard links to
+/// apps and takes the ways of `publish_android.rs`.
 pub(super) fn publish_without_replace(temporary: &Path, destination: &Path) -> Result<(), String> {
     #[cfg(windows)]
     return windows::rename(temporary, destination).map_err(|error| {
@@ -612,7 +643,9 @@ pub(super) fn publish_without_replace(temporary: &Path, destination: &Path) -> R
             "백업 파일을 안전하게 저장 위치로 옮기지 못했습니다. 저장 위치와 파일 시스템 권한을 확인해 주세요.".into()
         }
     });
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    return super::publish_android::publish_without_replace(temporary, destination);
+    #[cfg(not(any(windows, target_os = "android")))]
     fs::hard_link(temporary, destination).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             "같은 이름의 파일이 이미 있습니다. 다른 저장 위치를 선택해 주세요.".into()
@@ -677,6 +710,9 @@ pub(super) fn clear_restored_activation_tokens(stage: &Path) -> Result<(), Strin
         "notification_activation_tokens",
         "studium_alert_tokens",
         "calendar_reminder_tokens",
+        "planner_block_reminder_tokens",
+        "planner_replan_alert_tokens",
+        "planner_overload_alert_tokens",
     ] {
         let exists: bool = connection
             .query_row(
@@ -695,6 +731,48 @@ pub(super) fn clear_restored_activation_tokens(stage: &Path) -> Result<(), Strin
     sync_file(&database)
 }
 
+/// This device's sync identity and pairing stay through a restore
+/// (PHASE5-PLAN §2.8; docs/SYNC.md "Restoring a device"): read from the
+/// profile being replaced and written into the staged one, whose own (the
+/// backed-up device's, at the time of the backup) they replace, with the
+/// cursor at 0. A device that synced opens in `choose` with nothing kept of
+/// a server's history, so nothing is pulled or pushed until the person
+/// chooses (I12); one paired and not merged yet, or never paired, stays off
+/// and keeps the base the backup's records were synced from when it is of
+/// its pairing's server space (DECISIONS D66, `storage::device_sync::keep`). A backup from before device
+/// sync (055) has no table to hold them yet: they are returned for the
+/// journal, and the next launch writes them once the store has made the
+/// tables (`Store::device_sync_restored`). Until then such a profile opens
+/// with sync off, which sends nothing either.
+pub(super) fn keep_device_sync(
+    root: &Path,
+    stage: &Path,
+) -> Result<Option<KeptDeviceSync>, String> {
+    let live = rusqlite::Connection::open_with_flags(
+        root.join("rhythm.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|_| "현재 기기 동기화 설정을 읽지 못했습니다.")?;
+    let kept = crate::storage::device_sync::kept(&live)
+        .map_err(|_| "현재 기기 동기화 설정을 읽지 못했습니다.")?
+        .unwrap_or_default();
+    drop(live);
+    let database = stage.join("rhythm.sqlite3");
+    let connection = rusqlite::Connection::open(&database)
+        .map_err(|_| "복원 데이터베이스를 열지 못했습니다.")?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|_| "복원할 기기 동기화 설정을 정리하지 못했습니다.")?;
+    let written = crate::storage::device_sync::keep(&transaction, &kept)
+        .map_err(|_| "복원할 기기 동기화 설정을 정리하지 못했습니다.")?;
+    transaction
+        .commit()
+        .map_err(|_| "복원할 기기 동기화 설정을 정리하지 못했습니다.")?;
+    drop(connection);
+    sync_file(&database)?;
+    Ok((!written && kept != KeptDeviceSync::default()).then_some(kept))
+}
+
 /// What a completed next-launch restore installed, for the reopened window.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct RestoreOutcome {
@@ -705,6 +783,10 @@ pub(crate) struct RestoreOutcome {
     pub(super) unavailable_resources: u64,
     /// Models that require installation or registration after restoration.
     pub(super) models_needing_reinstall: u64,
+    /// This device's sync identity and pairing, for the store to write once
+    /// it is open (a backup from before device sync, [`keep_device_sync`]).
+    #[serde(skip)]
+    pub(crate) device_sync: Option<KeptDeviceSync>,
 }
 
 pub(super) fn restore_outcome(
@@ -734,6 +816,7 @@ pub(super) fn restore_outcome(
         } else {
             0
         },
+        device_sync: journal.device_sync.clone(),
     })
 }
 
@@ -942,6 +1025,7 @@ pub(crate) fn recover_pending_restore(root: &Path) -> Result<Option<RestoreOutco
 
 /// The restore this launch finalized, if any; it stays available for the
 /// whole session so a remounted window still reports it.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) fn backup_restore_outcome(
     state: tauri::State<'_, crate::AppState>,
@@ -996,6 +1080,7 @@ pub(super) fn stage_restore(
         )?;
         reconcile_model_inventory(&stage, &root.join("models"), cancellation)?;
         clear_restored_activation_tokens(&stage)?;
+        let device_sync = keep_device_sync(root, &stage)?;
         validate_staged_database_cancellable(
             &stage,
             preview.database_schema,
@@ -1007,7 +1092,14 @@ pub(super) fn stage_restore(
         sync_directory(&stage)?;
         check_cancellation(Some(cancellation))?;
         cancellation.begin_commit()?;
-        write_journal(root, &previous_name, had_resources, &preview)?;
+        write_journal_carrying(
+            root,
+            &previous_name,
+            had_resources,
+            &preview,
+            device_sync.as_ref(),
+            sync_directory,
+        )?;
         Ok(())
     })();
     if result.is_err() && !root.join(JOURNAL).exists() {
@@ -1016,6 +1108,7 @@ pub(super) fn stage_restore(
     result
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub(crate) async fn backup_restore(
     app: tauri::AppHandle,

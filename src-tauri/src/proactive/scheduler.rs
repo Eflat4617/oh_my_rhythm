@@ -1,4 +1,6 @@
 use super::notification::{self, DeliveryItem};
+use crate::host::SharedHost;
+use crate::runtime::JoinHandle;
 use crate::{
     archive::{
         self,
@@ -22,8 +24,6 @@ use std::{
     },
     time::Duration,
 };
-use tauri::async_runtime::JoinHandle;
-use tauri::AppHandle;
 use tokio::sync::{oneshot, watch};
 
 const WAKE_INTERVAL: Duration = Duration::from_secs(15);
@@ -33,15 +33,124 @@ pub struct Scheduler {
     archive: Arc<Controller>,
     feed: Arc<crate::feed::Controller>,
     root: PathBuf,
-    app: AppHandle,
+    app: SharedHost,
     operation_gate: Arc<AdmissionGate>,
     control: Mutex<Control>,
     pending_activation: Arc<Mutex<Option<notification::NotificationActivation>>>,
     /// The day of a clicked todo reminder, for a window that subscribes later.
     pending_reminder: Arc<Mutex<Option<String>>>,
+    /// The block of a clicked block reminder, for a window that subscribes later.
+    pending_block: Arc<Mutex<Option<String>>>,
+    /// The proposal of a clicked 다시 맞추기 alert, for a window that subscribes later.
+    pending_replan: Arc<Mutex<Option<String>>>,
+    /// The week of a clicked 과부하 주 alert, for a window that subscribes later.
+    pending_overload: Arc<Mutex<Option<String>>>,
     accepting_callbacks: Arc<AtomicBool>,
     callback_gate: Arc<Mutex<()>>,
+    /// Seat checks' memory, which block reminders read and never drive.
+    studium: Arc<crate::studium::controller::Controller>,
+    /// 생활 정보's 받기 in flight, which the automatic 식단 받기 registers with.
+    campus: Arc<crate::campus::Fetcher>,
+    /// The transport the automatic 식단 받기 uses, the app's own.
+    network: archive::Client,
+    /// The notices of recent Android digests, by their tap token.
+    #[cfg(target_os = "android")]
+    digests: Arc<Mutex<Digests>>,
+    /// Whether this device is a Rhythm 계정's, whose server runs the computed checks (B38).
+    device_sync: Arc<crate::device_sync::DeviceSync>,
 }
+
+/// Where this device's computed checks run (PHASE8-PLAN §2.1, §2.6; B38), read at every wake.
+/// Without a Rhythm 계정 (not logged in) everything runs here as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Placement {
+    /// The account's server runs 다시 맞추기 detection and the 과부하 주 check: two places
+    /// detecting make overlapping proposals. This device shows 서버가 확인합니다.
+    pub(super) server_checks: bool,
+    /// This phone takes the server's computed alerts as push (서버에서 휴대폰 알림 받기): its own
+    /// new 사이버캠퍼스 notice and 다시 맞추기 alerts stay quiet, so none comes twice. Its OS-held
+    /// reminders (블록, 할 일) and seat alerts stay.
+    pub(super) phone_push: bool,
+    /// The account keeps the eClass login on its server, as last heard (B35): the server fetches
+    /// 사이버캠퍼스 and announces its new notices. A phone that fetches itself announces its own.
+    pub(super) campus_on_server: bool,
+    /// The account's server pushes the shared feed's new notices (`serve --feed`, E1), as its
+    /// status said at the last round; `None` before the first since the app opened.
+    pub(super) feed_on_server: Option<bool>,
+}
+
+impl Placement {
+    /// This device runs 다시 맞추기 detection.
+    pub(super) fn detects(self) -> bool {
+        !self.server_checks
+    }
+    /// This device checks the overloaded week (and announces it): every device but a phone the
+    /// account's server pushes to. A Rhythm 계정's device that takes no push (a desktop, a phone
+    /// with 서버에서 휴대폰 알림 받기 off) checks under the account's switch, and so hears of the week
+    /// the server pushes to phones (PHASE8-PLAN §2.6 "데스크톱"; F2a). No record comes of it: the
+    /// check adds none, so the server's and a device's never meet.
+    pub(super) fn checks_overload(self) -> bool {
+        !(self.server_checks && self.phone_push)
+    }
+    /// Whose switch this device's 과부하 주 check follows.
+    pub(super) fn overload_choice(self) -> crate::storage::proactive::OverloadChoice {
+        if self.server_checks {
+            crate::storage::proactive::OverloadChoice::Account
+        } else {
+            crate::storage::proactive::OverloadChoice::Device
+        }
+    }
+    /// This device announces the 다시 맞추기 proposals it has.
+    pub(super) fn announces_replans(self) -> bool {
+        !self.phone_push
+    }
+    /// This device announces its new 사이버캠퍼스 notices: unless the server fetches them and
+    /// pushes them to this phone.
+    pub(super) fn announces_cybercampus(self) -> bool {
+        !(self.phone_push && self.campus_on_server)
+    }
+    /// Who announces the feed's new notices here: a phone the server pushes to leaves them to a
+    /// server that sends them, and holds them until it heard whether it does.
+    pub(super) fn feed_notices(self) -> notification::FeedNotices {
+        match (self.phone_push, self.feed_on_server) {
+            (false, _) | (true, Some(false)) => notification::FeedNotices::Here,
+            (true, Some(true)) => notification::FeedNotices::Server,
+            (true, None) => notification::FeedNotices::Unheard,
+        }
+    }
+    /// What the account's server pushes this device in its place.
+    pub(super) fn server_pushes(self) -> notification::ServerPushes {
+        notification::ServerPushes {
+            cybercampus: !self.announces_cybercampus(),
+            feed: self.feed_notices(),
+        }
+    }
+
+    async fn of(device_sync: &crate::device_sync::DeviceSync) -> Self {
+        if !device_sync.on_account() {
+            return Self::default();
+        }
+        #[cfg(target_os = "android")]
+        let phone_push = crate::device_sync::push_android::phone()
+            .await
+            .is_some_and(|phone| {
+                phone.enabled && crate::device_sync::push::unavailable(Some(&phone)).is_none()
+            });
+        #[cfg(not(target_os = "android"))]
+        let phone_push = false;
+        Self {
+            server_checks: true,
+            phone_push,
+            campus_on_server: device_sync.campus_on_server(),
+            feed_on_server: device_sync.feed_on_server(),
+        }
+    }
+}
+/// Android shows a notice digest and forgets it; a tap brings back its token,
+/// which finds the digest's notices while this process lives (a tap after the
+/// process ended opens the app only, as a restart clears tokens elsewhere).
+#[cfg(target_os = "android")]
+pub(super) type Digests = std::collections::VecDeque<(String, Vec<DeliveryItem>)>;
 struct Control {
     sender: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
@@ -81,22 +190,40 @@ pub(super) struct NotificationState {
     #[cfg(target_os = "macos")]
     pub(super) pending_reminder: Arc<Mutex<Option<String>>>,
     #[cfg(target_os = "macos")]
+    pub(super) pending_block: Arc<Mutex<Option<String>>>,
+    #[cfg(target_os = "macos")]
+    pub(super) pending_replan: Arc<Mutex<Option<String>>>,
+    #[cfg(target_os = "macos")]
+    pub(super) pending_overload: Arc<Mutex<Option<String>>>,
+    #[cfg(target_os = "macos")]
     pub(super) accepting_callbacks: Arc<AtomicBool>,
     #[cfg(target_os = "macos")]
     pub(super) callback_gate: Arc<Mutex<()>>,
     pub(super) response_tasks: ResponseTasks,
     #[cfg(target_os = "macos")]
     pub(super) operation_gate: Arc<AdmissionGate>,
+    /// Seat checks' memory, for the block reminder's seat line (DECISIONS D41).
+    pub(super) studium: Arc<crate::studium::controller::Controller>,
+    #[cfg(target_os = "android")]
+    pub(super) digests: Arc<Mutex<Digests>>,
+    /// Where the computed checks run, as the last wake read it.
+    pub(super) placement: Placement,
 }
 
 impl Scheduler {
+    // The loop's shared parts, each owned elsewhere and passed in once.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: sync::SharedStore,
         archive: Arc<Controller>,
         feed: Arc<crate::feed::Controller>,
         root: PathBuf,
-        app: AppHandle,
+        app: SharedHost,
         operation_gate: Arc<AdmissionGate>,
+        studium: Arc<crate::studium::controller::Controller>,
+        campus: Arc<crate::campus::Fetcher>,
+        network: archive::Client,
+        device_sync: Arc<crate::device_sync::DeviceSync>,
     ) -> Self {
         let (sender, _) = watch::channel(false);
         let callback_gate = Arc::new(Mutex::new(()));
@@ -116,8 +243,17 @@ impl Scheduler {
             }),
             pending_activation,
             pending_reminder: Arc::new(Mutex::new(None)),
+            pending_block: Arc::new(Mutex::new(None)),
+            pending_replan: Arc::new(Mutex::new(None)),
+            pending_overload: Arc::new(Mutex::new(None)),
             accepting_callbacks,
             callback_gate,
+            studium,
+            campus,
+            network,
+            #[cfg(target_os = "android")]
+            digests: Arc::default(),
+            device_sync,
         }
     }
 
@@ -141,11 +277,19 @@ impl Scheduler {
         let root = self.root.clone();
         let app = self.app.clone();
         let operation_gate = self.operation_gate.clone();
+        let campus = self.campus.clone();
+        let network = self.network.clone();
         let mut notification_state = NotificationState {
             #[cfg(target_os = "macos")]
             pending_activation: self.pending_activation.clone(),
             #[cfg(target_os = "macos")]
             pending_reminder: self.pending_reminder.clone(),
+            #[cfg(target_os = "macos")]
+            pending_block: self.pending_block.clone(),
+            #[cfg(target_os = "macos")]
+            pending_replan: self.pending_replan.clone(),
+            #[cfg(target_os = "macos")]
+            pending_overload: self.pending_overload.clone(),
             #[cfg(target_os = "macos")]
             accepting_callbacks: self.accepting_callbacks.clone(),
             #[cfg(target_os = "macos")]
@@ -153,21 +297,30 @@ impl Scheduler {
             response_tasks: ResponseTasks::default(),
             #[cfg(target_os = "macos")]
             operation_gate: operation_gate.clone(),
+            studium: self.studium.clone(),
+            #[cfg(target_os = "android")]
+            digests: self.digests.clone(),
+            placement: Placement::default(),
         };
+        let device_sync = self.device_sync.clone();
         let (done_sender, done_receiver) = oneshot::channel();
-        control.task = Some(tauri::async_runtime::spawn(async move {
+        control.task = Some(crate::runtime::spawn(async move {
             let mut interval = tokio::time::interval(WAKE_INTERVAL);
+            let mut detection = super::replan::Detection::default();
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
                         if let Ok(_lease) = operation_gate.shared().await {
+                            notification_state.placement = Placement::of(&device_sync).await;
                             run_feed(&store, &feed, &root).await;
+                            run_cafeteria(&store, &operation_gate, &campus, &network).await;
                             if let Err(error) = cycle(
                                 &store,
                                 &archive,
                                 &root,
                                 &app,
                                 &mut notification_state,
+                                &mut detection,
                                 &mut stop,
                             ).await {
                                 eprintln!("Proactive scheduler: {error}");
@@ -248,7 +401,30 @@ impl Scheduler {
             .map_err(|_| "할 일 알림 이동 정보를 확인할 수 없습니다.".into())
     }
 
+    pub fn take_block_activation(&self) -> Result<Option<String>, String> {
+        self.pending_block
+            .lock()
+            .map(|mut block| block.take())
+            .map_err(|_| "블록 알림 이동 정보를 확인할 수 없습니다.".into())
+    }
+
+    pub fn take_replan_activation(&self) -> Result<Option<String>, String> {
+        self.pending_replan
+            .lock()
+            .map(|mut proposal| proposal.take())
+            .map_err(|_| "다시 맞추기 알림 이동 정보를 확인할 수 없습니다.".into())
+    }
+
+    pub fn take_overload_activation(&self) -> Result<Option<String>, String> {
+        self.pending_overload
+            .lock()
+            .map(|mut week| week.take())
+            .map_err(|_| "과부하 주 알림 이동 정보를 확인할 수 없습니다.".into())
+    }
+
     /// A clicked Windows reminder toast, from startup or second-instance argv.
+    /// Todo reminders, block reminders, 다시 맞추기 and 과부하 주 alerts share
+    /// the link; the token says which it was.
     #[cfg(windows)]
     pub async fn handle_windows_reminder(&self, uri: &str) -> Result<bool, String> {
         let Some(token) = super::reminders::token_from_uri(uri) else {
@@ -262,7 +438,138 @@ impl Scheduler {
         if !self.accepting_callbacks.load(Ordering::Acquire) {
             return Ok(false);
         }
-        super::reminders::activate(&self.store, &self.app, &self.pending_reminder, token)
+        if super::reminders::activate(&self.store, &self.app, &self.pending_reminder, token)? {
+            return Ok(true);
+        }
+        if super::blocks::activate(&self.store, &self.app, &self.pending_block, token)? {
+            return Ok(true);
+        }
+        if super::replan::activate(&self.store, &self.app, &self.pending_replan, token)? {
+            return Ok(true);
+        }
+        super::overload::activate(&self.store, &self.app, &self.pending_overload, token)
+    }
+
+    /// A tap on an Android notification (`notifier_android`): a scheduled
+    /// reminder names its block or todo, everything shown at once carries a
+    /// one-use token, as on the desktop.
+    #[cfg(target_os = "android")]
+    pub async fn handle_android_action(&self, kind: &str, value: &str) -> Result<bool, String> {
+        let _lease = self.operation_gate.shared().await?;
+        let _callback_guard = self
+            .callback_gate
+            .lock()
+            .map_err(|_| "알림 처리 상태를 확인할 수 없습니다.")?;
+        if !self.accepting_callbacks.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let (store, app) = (&self.store, &self.app);
+        match kind {
+            "block" => match lock_store(store)?.planner_block_reminder_target(value)? {
+                Some(block) => open(app, &self.pending_block, block, super::blocks::CLICKED),
+                None => Ok(false),
+            },
+            "todo" => match lock_store(store)?.calendar_reminder_day(value)? {
+                Some(day) => open(
+                    app,
+                    &self.pending_reminder,
+                    day,
+                    "calendar://reminder-clicked",
+                ),
+                None => Ok(false),
+            },
+            "todo-token" => super::reminders::activate(store, app, &self.pending_reminder, value),
+            "block-token" => super::blocks::activate(store, app, &self.pending_block, value),
+            "replan" => super::replan::activate(store, app, &self.pending_replan, value),
+            "overload" => super::overload::activate(store, app, &self.pending_overload, value),
+            "notice" => {
+                let items = {
+                    let mut digests = self
+                        .digests
+                        .lock()
+                        .map_err(|_| "알림 이동 정보를 확인할 수 없습니다.")?;
+                    // One use, like the desktop's response.
+                    let found = digests.iter().position(|(token, _)| token == value);
+                    found
+                        .and_then(|index| digests.remove(index))
+                        .map(|(_, items)| items)
+                };
+                let Some(activation) = items
+                    .as_deref()
+                    .and_then(notification::activation_for_items)
+                else {
+                    return Ok(false);
+                };
+                with_store(store, |store| {
+                    store
+                        .proactive_mark_delivered_batch(&activation.event_attempts)
+                        .map(|_| ())
+                })?;
+                *self
+                    .pending_activation
+                    .lock()
+                    .map_err(|_| "알림 이동 정보를 저장할 수 없습니다.")? =
+                    Some(activation.clone());
+                notification::emit_activation(app, activation);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// A click on a Linux notification (`notifier_linux`): a digest's
+    /// notices, or the one-use token of a reminder or an alert. The window
+    /// comes forward and goes to the target, as a click does elsewhere.
+    #[cfg(all(target_os = "linux", feature = "app"))]
+    pub(crate) async fn handle_linux_click(
+        &self,
+        click: super::notifier_linux::Click,
+    ) -> Result<bool, String> {
+        use super::notifier_linux::Click;
+        let _lease = self.operation_gate.shared().await?;
+        let _callback_guard = self
+            .callback_gate
+            .lock()
+            .map_err(|_| "알림 처리 상태를 확인할 수 없습니다.")?;
+        if !self.accepting_callbacks.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let (store, app) = (&self.store, &self.app);
+        match click {
+            Click::Todo(token) => {
+                super::reminders::activate(store, app, &self.pending_reminder, &token)
+            }
+            Click::Block(token) => super::blocks::activate(store, app, &self.pending_block, &token),
+            Click::Replan(token) => {
+                super::replan::activate(store, app, &self.pending_replan, &token)
+            }
+            Click::Overload(token) => {
+                super::overload::activate(store, app, &self.pending_overload, &token)
+            }
+            Click::Notices(activation) => {
+                with_store(store, |store| {
+                    store
+                        .proactive_mark_delivered_batch(&activation.event_attempts)
+                        .map(|_| ())
+                })?;
+                *self
+                    .pending_activation
+                    .lock()
+                    .map_err(|_| "알림 이동 정보를 저장할 수 없습니다.")? =
+                    Some(activation.clone());
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    if let Err(error) = handle.show_main_window() {
+                        eprintln!("Lifecycle: 알림 창 복원 실패: {error}");
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+                notification::emit_activation(app, activation);
+                Ok(true)
+            }
+            // Seat alerts are the 열람실's own (`studium::notification`).
+            Click::Seat(_) => Ok(false),
+        }
     }
 
     /// Consume a Windows protocol activation after the store is initialized.
@@ -305,7 +612,7 @@ impl Scheduler {
         let app = self.app.clone();
         self.app
             .run_on_main_thread(move || {
-                if let Err(error) = crate::core::lifecycle::show_main_window(&app) {
+                if let Err(error) = app.show_main_window() {
                     eprintln!("Lifecycle: 알림 창 복원 실패: {error}");
                 }
             })
@@ -497,6 +804,11 @@ pub(super) async fn run_scheduled_task<H: archive::cybercampus::client::Http + '
     let (prefs, enabled, subscribed) = task_inputs(store, source_id)?;
     let outcome = if stop_requested(stop) || !task_is_active(&prefs, enabled, subscribed) {
         ProactiveOutcome::Cancelled
+    } else if source_id == archive::cybercampus::SOURCE_ID
+        && archive::cybercampus::server::fetched_by_server(&archive.cybercampus)
+    {
+        // The account's server fetches it (PHASE8-PLAN §2.2): not this device.
+        ProactiveOutcome::Skipped
     } else {
         match archive.start_tracked_with_transport(
             store.clone(),
@@ -548,12 +860,58 @@ async fn run_feed(store: &sync::SharedStore, feed: &crate::feed::Controller, roo
     }
 }
 
+/// 학생식당 식단's 하루 한 번 자동으로 받기 (B23): looked at every wake while
+/// the app is open, whether or not the opt-in scheduler is, like the feed
+/// sync; it requests only once a day and only while 생활 정보, 학생식당 식단
+/// and the switch are on (`campus::commands::daily_cafeteria`, three requests
+/// to the school homepage). Maintenance and exit cancel it through the
+/// registry, as they do the person's 받기.
+async fn run_cafeteria(
+    store: &sync::SharedStore,
+    gate: &AdmissionGate,
+    campus: &Arc<crate::campus::Fetcher>,
+    network: &archive::Client,
+) {
+    let today = chrono::Local::now().date_naive();
+    if let Err(error) =
+        crate::campus::commands::daily_cafeteria(store, gate, campus, network, today).await
+    {
+        eprintln!("학생식당 식단: {error}");
+    }
+}
+
+/// What a tapped scheduled Android reminder opens: the activity is already in
+/// front, so only the window's fallback and the event are set.
+#[cfg(target_os = "android")]
+fn open(
+    app: &SharedHost,
+    pending: &Mutex<Option<String>>,
+    value: String,
+    event: &str,
+) -> Result<bool, String> {
+    *pending
+        .lock()
+        .map_err(|_| "알림 이동 정보를 저장할 수 없습니다.")? = Some(value.clone());
+    let _ = app.emit(event, value);
+    Ok(true)
+}
+
+/// Android's scheduled reminders follow every change within a wake
+/// (`proactive::android`); a failure is logged and the next wake tries again.
+#[cfg(target_os = "android")]
+async fn reconcile_android(store: &sync::SharedStore) {
+    if let Err(error) = super::notifier_android::reconcile(store, false).await {
+        eprintln!("Android 알림 예약: {error}");
+    }
+}
+
 async fn cycle(
     store: &sync::SharedStore,
     archive: &Arc<Controller>,
     root: &Path,
-    app: &AppHandle,
+    app: &SharedHost,
     notifications: &mut NotificationState,
+    detection: &mut super::replan::Detection,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
     let (prefs, energy) = settings(store)?;
@@ -632,10 +990,31 @@ async fn cycle(
         }
     }
     if !stop_requested(stop) {
+        // 다시 맞추기 detection does not notify, so it runs whether or not
+        // notifications are on; its alerts follow with the others. A Rhythm
+        // 계정's server detects instead (B38).
+        if notifications.placement.detects() {
+            super::replan::detect(store, detection);
+        } else {
+            *detection = super::replan::Detection::default();
+        }
+        // Before the passes below, so a reminder the OS now holds is latched
+        // and they leave it alone; with notifications off it cancels them.
+        #[cfg(target_os = "android")]
+        reconcile_android(store).await;
         let (current, _) = settings(store)?;
         if should_discover_notifications(&current) {
             discover_and_deliver(store, &current, app, notifications, stop).await?;
             super::reminders::deliver(store, app, notifications, stop).await?;
+            super::blocks::deliver(store, app, notifications, stop).await?;
+            // The account's server pushes a phone these, and alone checks
+            // the overloaded week (B38).
+            if notifications.placement.announces_replans() {
+                super::replan::deliver(store, app, notifications, stop).await?;
+            }
+            if notifications.placement.checks_overload() {
+                super::overload::deliver(store, app, notifications, stop).await?;
+            }
         }
     }
     Ok(())
@@ -644,7 +1023,7 @@ async fn cycle(
 async fn wait_for_scheduled_task_and_notifications<F>(
     task: F,
     store: &sync::SharedStore,
-    app: &AppHandle,
+    app: &SharedHost,
     notifications: &mut NotificationState,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<(ProactiveOutcome, Option<String>), String>
@@ -661,6 +1040,8 @@ where
                 return result.map(|outcome| (outcome, notification_error));
             }
             _ = notification_tick.tick() => {
+                #[cfg(target_os = "android")]
+                reconcile_android(store).await;
                 match settings(store) {
                     Ok((prefs, _)) if should_discover_notifications(&prefs) => {
                         if let Err(error) =
@@ -671,6 +1052,11 @@ where
                         // A long sync must not hold a reminder past its moment.
                         if let Err(error) =
                             super::reminders::deliver(store, app, notifications, stop).await
+                        {
+                            notification_error.get_or_insert(error);
+                        }
+                        if let Err(error) =
+                            super::blocks::deliver(store, app, notifications, stop).await
                         {
                             notification_error.get_or_insert(error);
                         }
@@ -705,12 +1091,29 @@ pub(super) fn should_discover_notifications(prefs: &ProactiveSettings) -> bool {
 /// macOS proceeds unless the user denied or has not yet granted permission
 /// (quiet hours still defer). Windows WinRT requires a verified installed
 /// identity and protocol owner; otherwise nothing is claimed, even in quiet
-/// hours, because no sender could ever display it.
+/// hours, because no sender could ever display it. Linux likewise needs the
+/// desktop's notification server to answer (DECISIONS D79).
 pub(super) fn notification_authorization_permits(authorization: &str, quiet: bool) -> bool {
-    if cfg!(windows) {
-        authorization == "authorized"
-    } else {
-        quiet || !matches!(authorization, "denied" | "not_determined")
+    authorization_permits_on(
+        crate::platform_support::Platform::CURRENT,
+        authorization,
+        quiet,
+    )
+}
+
+/// [`notification_authorization_permits`] for `platform`, so that every
+/// platform's rule is tested on any host.
+pub(super) fn authorization_permits_on(
+    platform: crate::platform_support::Platform,
+    authorization: &str,
+    quiet: bool,
+) -> bool {
+    use crate::platform_support::Platform;
+    match platform {
+        Platform::Windows | Platform::Linux => authorization == "authorized",
+        Platform::MacOs | Platform::Android => {
+            quiet || !matches!(authorization, "denied" | "not_determined")
+        }
     }
 }
 
@@ -866,7 +1269,7 @@ pub(super) fn handoff_validated<P>(
 async fn discover_and_deliver(
     store: &sync::SharedStore,
     prefs: &ProactiveSettings,
-    app: &AppHandle,
+    app: &SharedHost,
     notifications: &mut NotificationState,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
@@ -959,7 +1362,11 @@ async fn discover_and_deliver(
     }
     if deliver.len() < slots {
         let store = lock_store(store)?;
-        let fresh = notification::consider_candidates(&store, prefs)?;
+        let fresh = notification::consider_candidates_with(
+            &store,
+            prefs,
+            notifications.placement.server_pushes(),
+        )?;
         for candidate in fresh.into_iter().take(slots - deliver.len()) {
             let claim = store.proactive_claim_event(&ProactiveEventKey {
                 document_id: candidate.document_id,
@@ -1013,6 +1420,80 @@ async fn discover_and_deliver(
     #[cfg(not(windows))]
     if deliver.is_empty() {
         return Ok(());
+    }
+    // Like macOS: the handoff is an attempt, and only a tap marks the
+    // digest delivered.
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, stop);
+        let token = super::notifier_android::token()?;
+        let (title, body) =
+            notification::digest_text(&deliver).ok_or("알림 내용을 만들지 못했습니다.")?;
+        let attempts = deliver
+            .iter()
+            .map(|item| (item.event_id, item.attempt_count))
+            .collect::<Vec<_>>();
+        match super::notifier_android::show(
+            super::notifier_android::Channel::Notices,
+            &title,
+            &body,
+            "notice",
+            &token,
+        )
+        .await
+        {
+            Ok(()) => {
+                with_store(store, |store| {
+                    store.proactive_mark_attempted_batch(&attempts).map(|_| ())
+                })?;
+                let mut digests = notifications
+                    .digests
+                    .lock()
+                    .map_err(|_| "알림 이동 정보를 저장할 수 없습니다.")?;
+                if digests.len() == MAX_PENDING_RESPONSE_TASKS {
+                    digests.pop_front();
+                }
+                digests.push_back((token, deliver));
+            }
+            Err(error) => {
+                for item in deliver {
+                    with_store(store, |store| {
+                        store
+                            .proactive_fail_delivery(item.event_id, item.attempt_count, &error)
+                            .map(|_| ())
+                    })?;
+                }
+            }
+        }
+    }
+    // Like macOS: the handoff is an attempt, and only a click marks the
+    // digest delivered (`handle_linux_click`).
+    #[cfg(all(target_os = "linux", feature = "app"))]
+    {
+        let _ = (app, stop);
+        let (title, body) =
+            notification::digest_text(&deliver).ok_or("알림 내용을 만들지 못했습니다.")?;
+        let activation =
+            notification::activation_for_items(&deliver).ok_or("알림 내용을 만들지 못했습니다.")?;
+        let attempts = activation.event_attempts.clone();
+        match super::notifier_linux::show(super::notifier_linux::Message::notices(
+            title, body, activation,
+        ))
+        .await
+        {
+            Ok(()) => with_store(store, |store| {
+                store.proactive_mark_attempted_batch(&attempts).map(|_| ())
+            })?,
+            Err(error) => {
+                for (event_id, attempt_count) in attempts {
+                    with_store(store, |store| {
+                        store
+                            .proactive_fail_delivery(event_id, attempt_count, &error)
+                            .map(|_| ())
+                    })?;
+                }
+            }
+        }
     }
     #[cfg(target_os = "macos")]
     match notification::show_digest(app, &deliver).await {
@@ -1080,9 +1561,7 @@ async fn discover_and_deliver(
                                     if !main_thread_accepting.load(Ordering::Acquire) {
                                         return;
                                     }
-                                    if let Err(error) =
-                                        crate::core::lifecycle::show_main_window(&handle)
-                                    {
+                                    if let Err(error) = handle.show_main_window() {
                                         eprintln!("Lifecycle: 알림 창 복원 실패: {error}");
                                     }
                                 }) {

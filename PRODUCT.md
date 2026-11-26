@@ -6,15 +6,15 @@
 
 web
 
-(A Tauri 2 desktop app: the UI is Svelte 5 in the system webview, WebKit on macOS and WebView2 on Windows. Supported targets are macOS on Apple Silicon and Windows 11 x64. It is not a website and not a native iOS/Android app.)
+(A Tauri 2 desktop app: the UI is Svelte 5 in the system webview, WebKit on macOS and WebView2 on Windows. Supported targets are macOS on Apple Silicon and Windows 11 x64. It is not a website and not a native iOS/Android app.) (포크에서 바뀜: DECISIONS U12, U13, D57: an Android app follows as a Tauri 2 mobile build of the same Svelte UI, in Android's WebView, with a phone shell of bottom tabs chosen by platform rather than width; iOS is undecided)
 
 ## Users
 
 One primary user: the author, a Sogang University computer science and engineering student, using Rhythm on their own Mac for their own day. Other people may install it, but they do not drive product decisions.
 
-The job: never miss school information that matters, without checking a dozen university boards by hand, while keeping all personal data on the device.
+The job: never miss school information that matters, without checking a dozen university boards by hand, while keeping all personal data on the device. (포크에서 바뀜: DECISIONS U2–U4, D49–D55: unless the person turns on 기기 동기화, which sends the registry's records to their own server; passwords, keys and notice text stay on each device)
 
-Since v2.0.0 one central collector (a scheduled GitHub Actions job) gathers the public boards, embeds and classifies them once through Cloudflare Workers AI, and publishes a signed feed; every app mirrors the whole feed, so the server learns nothing about any user. Personal data (interests, feedback, saved and read state, todos, search queries, Cybercampus) never leaves the device.
+Since v2.0.0 one central collector (a scheduled GitHub Actions job) gathers the public boards, embeds and classifies them once through Cloudflare Workers AI, and publishes a signed feed; every app mirrors the whole feed, so the server learns nothing about any user. Personal data (interests, feedback, saved and read state, todos, search queries, Cybercampus) never leaves the device. (포크에서 바뀜: DECISIONS U2–U4: with 기기 동기화 on, interests typed in, feedback, saved and read state, the planner's data and the Cybercampus task list go to the person's own server; search queries, learned interests and Cybercampus course notices never do; `docs/SYNC.md`)
 
 ## Product Purpose
 
@@ -26,7 +26,7 @@ Success: the user trusts Rhythm to bring forward what matters, at the right time
 
 ## Positioning
 
-- **Local-first for everything personal.** No account, telemetry or cloud storage of user data. Public notices come from one signed feed that is identical for every user; the app never uploads anything. Search queries and Cybercampus notices are embedded on the device in a bundled llama.cpp server that only Rhythm starts and can reach.
+- **Local-first for everything personal.** No account, telemetry or cloud storage of user data. Public notices come from one signed feed that is identical for every user; the app never uploads anything (포크에서 바뀜: DECISIONS U2–U5, D49–D55: besides 기기 동기화 to the person's own server and the opt-in AI 도우미). Search queries and Cybercampus notices are embedded on the device in a bundled llama.cpp server that only Rhythm starts and can reach.
 - **Explainable, not oracular.** Recommendations are ranked by deterministic score signals, never by a model. Today keeps each pick to one line, so the signals are not shown there (user decision, 2026-11-07). AI output is optional and labeled. Its only effect on ranking is a small, capped bonus for notices similar to ones the user saved or marked interested, shown as a reason and off while AI is off; it never creates urgency.
 - **User decides.** Subscriptions, collection, model installs, background sync and notifications are all off until the user turns them on. Learned preferences can be inspected, edited and deleted.
 - **An archive, not just a feed reader.** Notices are preserved with meaningful revision history, local attachments and offline reading once opened. Fetch/parse failures never erase good content.
@@ -60,6 +60,7 @@ Current information architecture: every feature beyond the core shell is a built
 ## Brand Commitments
 
 - **Native macOS look for the whole app (standing user decision, 2026-11-02).** In the redesign direction round, the user chose the category standard on purpose: a macOS-native app (source-list sidebar, system list rows, one system accent, light and dark themes) built without irony. Things 3 and Fantastical set the craft bar. This covers every screen, including Settings and the reader, not only the shell and Today. The same UI currently renders on Windows; whether Windows should get its own look has not been decided.
+- **On the phone, Rhythm's look with Android's controls (포크에서 바뀜: DECISIONS D58).** The Android app keeps the tokens, both themes, the one accent, hairlines and tonal steps instead of shadows, Pretendard, tabular numerals and the no-kicker rule. Its controls follow Android: bottom tabs with 더 보기, the system back button, full-screen sheets, primary buttons within the thumb's reach and Android's own confirmation dialogs. Material ripples, floating action buttons and shadowed cards are not used.
 - Otherwise nothing is binding. The name "Rhythm", the Beat four-bar mark (`assets/branding/beat.svg`), the five-view navigation and the "command center" tagline are current but replaceable.
 
 Voice that stays: all user-facing UI, feedback and errors are in natural Korean. Internal identifiers and model names stay recognizable. Copy is honest about limits: it never claims delivery, verification, completeness or accuracy that wasn't established.

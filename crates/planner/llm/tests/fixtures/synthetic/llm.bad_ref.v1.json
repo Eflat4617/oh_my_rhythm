@@ -1,0 +1,9 @@
+{
+  "$id": "llm.bad_ref.v1",
+  "type": "object",
+  "properties": {
+    "a": {
+      "$ref": "#/definitions/a"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { mockDesktop, callCount, answerDialogs, dialogMessages, openSettings, permission } from './fixture';
+import { mockDesktop, callCount, answerDialogs, dialogMessages, navigate, openSettings, permission } from './fixture';
+import { blockReminderListening, emitBlockReminder, mockPlanner } from './planner-fixture';
 
 function history(page: Page) {
   return page.getByRole('list', { name: '알림 기록', exact: true });
@@ -32,6 +33,34 @@ test('sync interval distinguishes the energy-profile default from an explicit on
     return calls[calls.length - 1]?.args.settings.scheduler_interval_minutes;
   })).toBe(0);
   await expect(interval).toHaveValue('0');
+});
+
+// The background and notification parts of 알림·백그라운드 are two instances of one component. A notification
+// switch changed after login startup must save the login choice just made: the notification part used to send
+// the one it read when the pane opened, so the saved preference disagreed with the OS registration (every
+// platform; Linux had the fix first, linux-tray.spec.ts).
+test('a notification switch after a login startup change saves the new login choice', async ({ page }) => {
+  await mockDesktop(page);
+  await page.goto('/');
+  await openSettings(page, '알림·백그라운드');
+  const lastSave = () => page.evaluate(() => {
+    const calls = (window as any).__fixture.calls.filter((call: any) => call.command === 'proactive_save');
+    return calls[calls.length - 1]?.args.settings;
+  });
+  const autostart = page.getByRole('switch', { name: '로그인 시 자동 시작', exact: true });
+  const notifications = page.getByRole('switch', { name: '알림 활성화', exact: true });
+  await autostart.click();
+  await expect(autostart).toHaveAttribute('aria-checked', 'true');
+  await notifications.click();
+  await expect(notifications).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(lastSave).toMatchObject({ notifications_enabled: true, launch_at_login: true });
+  await autostart.click();
+  await expect(autostart).toHaveAttribute('aria-checked', 'false');
+  await notifications.click();
+  await expect(notifications).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(lastSave).toMatchObject({ notifications_enabled: false, launch_at_login: false });
+  expect(await callCount(page, 'lifecycle_set_launch_at_login')).toBe(2);
+  expect(await callCount(page, 'proactive_save')).toBe(2);
 });
 
 test('proactive settings save OS lifecycle, sync cadence, notifications and quiet hours', async ({ page }) => {
@@ -261,4 +290,100 @@ test('snapshot-first activation ignores a late event but manual history can reop
   await expect(page.locator('.reader-header h2')).toHaveCount(0);
   await page.getByRole('button', { name: '한국어 공지 01 공지 열기', exact: true }).click();
   await expect(page.locator('.reader-header h2')).toHaveText('한국어 공지 01');
+});
+
+function lastSavedSettings(page: Page) {
+  return page.evaluate(() => {
+    const calls = (window as any).__fixture.calls.filter((call: any) => call.command === 'proactive_save');
+    return calls[calls.length - 1]?.args.settings;
+  });
+}
+
+test('the block reminder switch shows while the planner is on, needs notifications and saves with the other settings', async ({ page }) => {
+  await mockDesktop(page, { extensions: { planner: true } });
+  await mockPlanner(page);
+  await page.goto('/');
+  await openSettings(page, '알림·백그라운드');
+  const blocks = page.getByRole('switch', { name: '블록 시작 전 알림', exact: true });
+  // Off at first, and inert while notifications are off.
+  await expect(blocks).toHaveAttribute('aria-checked', 'false');
+  await expect(blocks).toBeDisabled();
+  await page.getByRole('button', { name: '블록 시작 전 알림 설명', exact: true }).click();
+  await expect(page.getByText('계획한 블록이 시작하기 10분 전에', { exact: false })).toBeVisible();
+  await expect(page.getByText('블록이 시작하면 보내지 않습니다', { exact: false })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('switch', { name: '알림 활성화', exact: true }).click();
+  await expect(blocks).toBeEnabled();
+  await blocks.click();
+  await expect(blocks).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(() => lastSavedSettings(page)).toMatchObject({ notifications_enabled: true, block_reminders: true });
+  // Another change in the pane keeps the choice.
+  await page.getByLabel('알림 민감도', { exact: true }).selectOption('all');
+  await expect.poll(() => lastSavedSettings(page)).toMatchObject({ notification_sensitivity: 'all', block_reminders: true });
+
+  await navigate(page, '오늘');
+  await openSettings(page, '알림·백그라운드');
+  await expect(blocks).toHaveAttribute('aria-checked', 'true');
+  await blocks.click();
+  await expect(blocks).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(() => lastSavedSettings(page)).toMatchObject({ block_reminders: false });
+  expect(await callCount(page, 'notification_request_permission')).toBe(0);
+
+  // Without the planner the switch is gone.
+  await openSettings(page, '확장 기능');
+  await page.getByRole('switch', { name: '계획 사용 설정', exact: true }).click();
+  await openSettings(page, '알림·백그라운드');
+  await expect(page.getByRole('switch', { name: '알림 활성화', exact: true })).toBeVisible();
+  await expect(blocks).toHaveCount(0);
+});
+
+const block = '01937000-0000-7000-8000-00000000d001';
+
+test('a clicked block reminder opens 오늘 while the planner is on, and a cold-start click is taken once after listening', async ({ page }) => {
+  await mockDesktop(page, { extensions: { planner: true } });
+  await mockPlanner(page, { pendingBlockReminder: block });
+  await page.goto('/');
+  const heading = (name: string) => page.getByRole('heading', { level: 1, name, exact: true });
+  await expect.poll(() => callCount(page, 'planner_block_reminder_activation')).toBe(1);
+  // The fallback is asked only after the window listens, so no click falls between them.
+  const order = await page.evaluate(() => (window as any).__fixture.calls.map((call: any) => call.command === 'plugin:event|listen' ? call.args.event : call.command));
+  expect(order.indexOf('planner://block-reminder-clicked')).toBeGreaterThanOrEqual(0);
+  expect(order.indexOf('planner://block-reminder-clicked')).toBeLessThan(order.indexOf('planner_block_reminder_activation'));
+  await expect(heading('오늘')).toBeVisible();
+  expect(await blockReminderListening(page)).toBe(true);
+
+  await navigate(page, '할 일');
+  await expect(heading('할 일')).toBeVisible();
+  await emitBlockReminder(page, block);
+  await expect(heading('오늘')).toBeVisible();
+  await expect(page.locator('#main')).toBeFocused();
+
+  // A payload that is not a block id is ignored.
+  await navigate(page, '할 일');
+  await expect(heading('할 일')).toBeVisible();
+  await emitBlockReminder(page, '2026-11-24');
+  await expect(heading('할 일')).toBeVisible();
+
+  // With the planner off, a click leaves the page alone.
+  await openSettings(page, '확장 기능');
+  await page.getByRole('switch', { name: '계획 사용 설정', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: '기본 탐색', exact: true }).getByRole('button', { name: '할 일', exact: true })).toHaveCount(0);
+  await emitBlockReminder(page, block);
+  await expect(heading('설정')).toBeVisible();
+  expect(await callCount(page, 'planner_block_reminder_activation')).toBe(1);
+});
+
+test('a block reminder clicked during setup does not cut it short', async ({ page }) => {
+  await mockDesktop(page, { onboardingNeeded: true, extensions: { planner: true } });
+  await mockPlanner(page, { pendingBlockReminder: block });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Rhythm에 오신 것을 환영합니다', exact: true })).toBeFocused();
+  await expect.poll(() => callCount(page, 'planner_block_reminder_activation')).toBe(1);
+  await emitBlockReminder(page, block);
+  // The click does not cut the setup short.
+  await expect(page.getByRole('heading', { level: 1, name: 'Rhythm에 오신 것을 환영합니다', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '기본 탐색' })).toHaveCount(0);
+  await page.getByRole('button', { name: '건너뛰기', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: '오늘', exact: true })).toBeVisible();
 });

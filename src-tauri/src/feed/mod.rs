@@ -15,9 +15,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+// The development feed of the Android background check; never in a release build.
+#[cfg(debug_assertions)]
+mod check;
 pub(crate) mod transport;
 use transport::{Base, FetchError, Transport};
 
@@ -33,6 +36,32 @@ const MAX_MOVES: usize = 3;
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// After a failed one, so a launch without a network catches up soon.
 const RETRY: Duration = Duration::from_secs(5 * 60);
+/// Whether the wall clock also says when the next sync is due. The monotonic clock stops while a
+/// phone sleeps, and with 백그라운드 계속 실행 the phone wakes for the loop only every quarter of an
+/// hour (B33): counted in awake time alone, 30 minutes would take hours. The desktop counts as
+/// before: a computer asleep checks nothing, and after waking the wait goes on where it stopped.
+const WALL_CLOCK_COUNTS: bool = cfg!(target_os = "android");
+
+/// When the next sync may start: after `at`, or on Android also once the wall clock passed
+/// `wall`.
+#[derive(Clone, Copy, Debug)]
+struct Next {
+    at: Instant,
+    wall: SystemTime,
+}
+
+impl Next {
+    fn after(wait: Duration) -> Self {
+        Self {
+            at: Instant::now() + wait,
+            wall: SystemTime::now() + wait,
+        }
+    }
+
+    fn reached(&self, now: Instant, wall: SystemTime, wall_counts: bool) -> bool {
+        now >= self.at || (wall_counts && wall >= self.wall)
+    }
+}
 
 /// Why a sync stopped; `result` is what the status reports.
 #[derive(Debug, PartialEq)]
@@ -248,12 +277,14 @@ async fn backfill(
 }
 
 /// One sync. Orphaned resource files are deleted under `data_root` after the
-/// store lock is released, as 휴지통's permanent deletion does.
+/// store lock is released, as 휴지통's permanent deletion does. `start` is a
+/// base that comes before the stored one (only the development feed has one).
 pub(crate) async fn sync(
     store: &SharedStore,
     data_root: &Path,
     transport: &impl Transport,
     trusted: &[[u8; 32]],
+    start: Option<Base>,
     cancel: &AtomicBool,
 ) -> Result<Summary, Failure> {
     let state = with_store(store, |s| s.feed_state())?;
@@ -263,11 +294,13 @@ pub(crate) async fn sync(
         None => HashSet::new(),
     };
     // A stored base that no longer parses falls back to the app's own.
-    let base = state
-        .base
-        .as_deref()
-        .and_then(|base| Base::parse(base).ok())
-        .unwrap_or_else(Base::default_base);
+    let base = start.unwrap_or_else(|| {
+        state
+            .base
+            .as_deref()
+            .and_then(|base| Base::parse(base).ok())
+            .unwrap_or_else(Base::default_base)
+    });
     let (base, manifest) = manifest(transport, base, trusted, cancel).await?;
     with_store(store, |s| s.feed_accept(&manifest, base.as_str()))?;
     let (steps, quiet) = plan(&manifest, state.cursor);
@@ -332,7 +365,7 @@ pub(crate) async fn sync(
 pub(crate) struct Controller {
     active: Mutex<Option<Arc<AtomicBool>>>,
     /// When the scheduler may start the next sync; `None` at launch.
-    next: Mutex<Option<Instant>>,
+    next: Mutex<Option<Next>>,
 }
 
 struct Active<'a>(&'a Controller);
@@ -366,7 +399,11 @@ impl Controller {
     pub(crate) fn due(&self) -> bool {
         self.next
             .lock()
-            .map(|next| next.is_none_or(|next| Instant::now() >= next))
+            .map(|next| {
+                next.is_none_or(|next| {
+                    next.reached(Instant::now(), SystemTime::now(), WALL_CLOCK_COUNTS)
+                })
+            })
             .unwrap_or(false)
     }
 
@@ -384,6 +421,21 @@ impl Controller {
         data_root: &Path,
         transport: &impl Transport,
     ) -> Result<bool, String> {
+        // A debug build that finds the development feed's file takes that feed instead
+        // (`check.rs`, `scripts/android-app-check.mjs --scenario background`).
+        #[cfg(debug_assertions)]
+        if let Some(feed) = check::read(data_root) {
+            return self
+                .run_from(
+                    store,
+                    data_root,
+                    &check::LoopbackTransport,
+                    &[check::KEY],
+                    Some(feed.base),
+                    feed.interval,
+                )
+                .await;
+        }
         self.run_with(store, data_root, transport, &TRUSTED_KEYS)
             .await
     }
@@ -394,6 +446,19 @@ impl Controller {
         data_root: &Path,
         transport: &impl Transport,
         trusted: &[[u8; 32]],
+    ) -> Result<bool, String> {
+        self.run_from(store, data_root, transport, trusted, None, INTERVAL)
+            .await
+    }
+
+    async fn run_from(
+        &self,
+        store: &SharedStore,
+        data_root: &Path,
+        transport: &impl Transport,
+        trusted: &[[u8; 32]],
+        start: Option<Base>,
+        interval: Duration,
     ) -> Result<bool, String> {
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -407,13 +472,13 @@ impl Controller {
             *active = Some(cancel.clone());
         }
         let _active = Active(self);
-        let outcome = sync(store, data_root, transport, trusted, &cancel).await;
+        let outcome = sync(store, data_root, transport, trusted, start, &cancel).await;
         let wait = match &outcome {
-            Ok(_) => INTERVAL,
+            Ok(_) => interval,
             Err(failure) => failure.wait.unwrap_or_default().max(RETRY),
         };
         if let Ok(mut next) = self.next.lock() {
-            *next = Some(Instant::now() + wait);
+            *next = Some(Next::after(wait));
         }
         match outcome {
             Ok(_) => with_store(store, |s| s.feed_record(FeedResult::Ok, None))?,
@@ -428,12 +493,14 @@ impl Controller {
     }
 }
 
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn feed_status(state: tauri::State<'_, crate::AppState>) -> Result<FeedStatus, String> {
     state.feed.status(&state.store)
 }
 
 /// 지금 받기: syncs now, or waits for the sync already running.
+#[cfg(feature = "app")]
 #[tauri::command]
 pub async fn feed_sync(state: tauri::State<'_, crate::AppState>) -> Result<FeedStatus, String> {
     let _lease = state.operation_gate.shared().await?;

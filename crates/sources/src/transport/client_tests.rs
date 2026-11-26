@@ -311,3 +311,165 @@ async fn a_body_past_its_deadline_is_reported_as_a_timeout() {
     assert_eq!(started.elapsed(), BODY_WAIT);
     script.assert_one_request(&status_url());
 }
+
+#[cfg(feature = "campus")]
+async fn campus_get(client: &Client, url: &Url) -> Result<Fetch, FetchError> {
+    client
+        .get(url, None, 4 << 20, &AtomicBool::new(false), Access::Campus)
+        .await
+}
+
+/// 생활 정보's calendar page (`Access::Campus`): one retry of a server or
+/// connection failure, every attempt pinned to public answers for the exact
+/// host on 443, and a redirect off its two routes refused without a request.
+#[cfg(feature = "campus")]
+#[tokio::test(start_paused = true)]
+async fn campus_client_retries_once_and_stays_on_its_routes() {
+    let url = crate::campus::calendar_url(Some(1)).unwrap();
+    let public = || vec!["8.8.8.8:443".parse().unwrap()];
+    let resolved_only_the_school = |script: &Script, attempts: usize| {
+        let lookups = script.lookups.lock().unwrap();
+        assert_eq!(lookups.len(), attempts);
+        assert!(lookups
+            .iter()
+            .all(|lookup| *lookup == ("www.sogang.ac.kr".to_string(), 443)));
+        let requests = script.requests.lock().unwrap();
+        assert_eq!(requests.len(), attempts);
+        assert!(requests.iter().all(|request| request.url() == &url));
+    };
+
+    let (client, script) = Script::client(public(), vec![Reply::Http(503), Reply::Http(503)]);
+    assert_eq!(
+        campus_get(&client, &url).await.unwrap_err().status,
+        Some(503)
+    );
+    resolved_only_the_school(&script, 2);
+
+    let (client, script) =
+        Script::client(public(), vec![Reply::ConnectionFailure, Reply::Http(200)]);
+    assert!(matches!(
+        campus_get(&client, &url).await,
+        Ok(Fetch::Body { .. })
+    ));
+    resolved_only_the_school(&script, 2);
+
+    // Refusals are not retried.
+    for status in [403, 404, 429] {
+        let (client, script) = Script::client(public(), vec![Reply::Http(status)]);
+        assert_eq!(
+            campus_get(&client, &url).await.unwrap_err().status,
+            Some(status)
+        );
+        resolved_only_the_school(&script, 1);
+    }
+    // The scripted redirect points at the seat server's route, which this
+    // access does not reach: refused, never requested.
+    let (client, script) = Script::client(public(), vec![Reply::Http(302)]);
+    assert!(campus_get(&client, &url).await.is_err());
+    resolved_only_the_school(&script, 1);
+
+    let (client, script) = Script::client(vec!["10.0.0.1:443".parse().unwrap()], vec![]);
+    assert!(campus_get(&client, &url)
+        .await
+        .unwrap_err()
+        .message
+        .contains("공개 인터넷 주소"));
+    assert!(script.requests.lock().unwrap().is_empty());
+
+    let (client, script) = Script::client(public(), vec![]);
+    for value in [
+        "https://www.sogang.ac.kr/ko/home",
+        "https://www.sogang.ac.kr/ko/academic-support/calendar?tab=99",
+        "https://libseat.sogang.ac.kr:444/SEAT/domian5.asp",
+    ] {
+        assert!(campus_get(&client, &Url::parse(value).unwrap())
+            .await
+            .is_err());
+    }
+    assert!(script.lookups.lock().unwrap().is_empty());
+}
+
+#[cfg(feature = "campus")]
+async fn campus_post(
+    client: &Client,
+    url: &Url,
+    body: &[u8],
+    access: Access,
+) -> Result<Fetch, FetchError> {
+    client
+        .post(url, body, 256 << 10, &AtomicBool::new(false), access)
+        .await
+}
+
+/// 생활 정보's 학생식당 menu, the transport's only POST: every attempt sends
+/// the one JSON body with its type, a server or connection failure is retried
+/// once, and another route, body or access, or a GET of the menu route, is
+/// refused before any lookup.
+#[cfg(feature = "campus")]
+#[tokio::test(start_paused = true)]
+async fn campus_post_sends_its_one_body_and_retries_once() {
+    let url = crate::campus::menu_url();
+    let body = crate::campus::menu_request("2031.03.03", "2031.03.07").unwrap();
+    let public = || vec!["8.8.8.8:443".parse().unwrap()];
+    let sent = |script: &Script, attempts: usize| {
+        let lookups = script.lookups.lock().unwrap();
+        assert_eq!(lookups.len(), attempts);
+        assert!(lookups
+            .iter()
+            .all(|lookup| *lookup == ("www.sogang.ac.kr".to_string(), 443)));
+        let requests = script.requests.lock().unwrap();
+        assert_eq!(requests.len(), attempts);
+        for request in requests.iter() {
+            assert_eq!(request.method(), reqwest::Method::POST);
+            assert_eq!(request.url(), &url);
+            assert_eq!(request.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(request.headers()[header::ACCEPT], "application/json");
+            assert_eq!(request.body().unwrap().as_bytes().unwrap(), &body[..]);
+        }
+    };
+
+    let (client, script) =
+        Script::client(public(), vec![Reply::ConnectionFailure, Reply::Http(200)]);
+    assert!(matches!(
+        campus_post(&client, &url, &body, Access::Campus).await,
+        Ok(Fetch::Body { .. })
+    ));
+    sent(&script, 2);
+
+    let (client, script) = Script::client(public(), vec![Reply::Http(503), Reply::Http(503)]);
+    assert_eq!(
+        campus_post(&client, &url, &body, Access::Campus)
+            .await
+            .unwrap_err()
+            .status,
+        Some(503)
+    );
+    sent(&script, 2);
+
+    for status in [403, 404, 429] {
+        let (client, script) = Script::client(public(), vec![Reply::Http(status)]);
+        assert_eq!(
+            campus_post(&client, &url, &body, Access::Campus)
+                .await
+                .unwrap_err()
+                .status,
+            Some(status)
+        );
+        sent(&script, 1);
+    }
+
+    let (client, script) = Script::client(public(), vec![]);
+    let calendar = crate::campus::calendar_url(None).unwrap();
+    assert!(campus_post(&client, &calendar, &body, Access::Campus)
+        .await
+        .is_err());
+    assert!(campus_post(&client, &url, b"{}", Access::Campus)
+        .await
+        .is_err());
+    for access in [Access::Source, Access::EmbeddedImage, Access::Studium] {
+        assert!(campus_post(&client, &url, &body, access).await.is_err());
+    }
+    assert!(campus_get(&client, &url).await.is_err());
+    assert!(script.lookups.lock().unwrap().is_empty());
+    assert!(script.requests.lock().unwrap().is_empty());
+}

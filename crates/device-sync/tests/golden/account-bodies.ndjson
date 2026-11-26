@@ -1,0 +1,18 @@
+{"name":"minji.kim"}
+{"salt":"000102030405060708090a0b0c0d0e0f","kdf":{"alg":"argon2id","m":65536,"t":3,"p":1}}
+{"name":"minji.kim","auth":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","device_name":"민지의 노트북","platform":"linux"}
+{"account":"0190d5c8-4444-7555-8666-777788889999","name":"minji.kim","device_id":"0190d5c6-2222-7333-8444-555566667777","token":"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f","space":"0190d5c2-0000-7000-8000-0000000005ac","epoch":"0190d5c4-0000-7000-8000-00000000e70c","wrapped_key":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","key_commit":"c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0","key_version":1}
+{"name":"minji.kim","code":"0J6HB7H6NW","salt":"000102030405060708090a0b0c0d0e0f","kdf":{"alg":"argon2id","m":65536,"t":3,"p":1},"auth":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","wrapped_key":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","key_commit":"c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0","device_name":"민지의 휴대폰","platform":"android"}
+{"auth":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","salt":"000102030405060708090a0b0c0d0e0f","kdf":{"alg":"argon2id","m":65536,"t":3,"p":1},"new_auth":"a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2","wrapped_key":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}
+{"key":"4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b"}
+{"key":"held"}
+{"head":9,"epoch":"0190d5c4-0000-7000-8000-00000000e70c","sync_schema":2,"server_time_ms":1764000000123,"records":4,"digest":"43a2247860df362145057aa40970953aa5acf6d7e8bc8d834618b1eecb48dd44","key":"needed"}
+{"name":"cybercampus","ciphertext":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}
+{"name":"assistant:https://opencode.ai"}
+{"secrets":[{"name":"cybercampus","updated_at_ms":1764000000000}]}
+{"deleted":true}
+{"code":"login_failed","message":"the login failed"}
+{"head":9,"key":"needed"}
+{"key":"4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b","resume":true}
+{"head":9,"epoch":"0190d5c4-0000-7000-8000-00000000e70c","sync_schema":2,"server_time_ms":1764000000123,"records":4,"digest":"43a2247860df362145057aa40970953aa5acf6d7e8bc8d834618b1eecb48dd44","key":"needed","key_forgotten":true}
+{"head":9,"key":"needed","key_forgotten":true}

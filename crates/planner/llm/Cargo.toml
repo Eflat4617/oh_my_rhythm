@@ -1,0 +1,43 @@
+[package]
+name = "ohmydate-llm"
+description = "The planner's LLM layer: provider port, prompts, schemas, output contracts, limits, the structured call and its gate, redaction, untrusted-document blocks and note grounding. Pure code, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The planner core's lints, the same in all planner crates (oh_my_date kept
+# them in `[workspace.lints]`; here that table would ask Rhythm's crates to
+# inherit it).
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[features]
+# Test support for crates that drive the LLM layer in their tests: the
+# virtual timer and the spend-ledger contract (`src/testing.rs`). Enable it
+# in dev-dependencies only.
+testing = []
+
+[dependencies]
+jsonschema.workspace = true
+ryu-js.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Section and body hashes of the note context.
+sha2.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+# The redaction tests' independent oracle (privacy-oracle.ts).
+regex = "1.12.4"

@@ -180,6 +180,16 @@ pub struct ProactiveSettings {
     pub notifications_enabled: bool,
     pub notification_sensitivity: NotificationSensitivity,
     pub quiet_hours: QuietHours,
+    /// "블록 시작 전 알림": announce a planner block shortly before it starts
+    /// (schema 45, PHASE2-PLAN §2.9).
+    pub block_reminders: bool,
+    /// "다시 맞추기 제안 자동으로 찾기" (설정 › 계획): look for 다시 맞추기
+    /// proposals every five minutes while Rhythm is open (schema 47,
+    /// DECISIONS D27). Needs only the planner extension, not this one.
+    pub replan_detection: bool,
+    /// "다시 맞추기 제안 알림": announce the proposals detection found
+    /// (schema 47, DECISIONS D5).
+    pub replan_alerts: bool,
     /// Server-controlled UTC timestamp; ignored on save.
     pub updated_at: String,
 }
@@ -197,6 +207,9 @@ impl Default for ProactiveSettings {
             notifications_enabled: false,
             notification_sensitivity: NotificationSensitivity::Important,
             quiet_hours: QuietHours::default(),
+            block_reminders: false,
+            replan_detection: false,
+            replan_alerts: false,
             updated_at: String::new(),
         }
     }

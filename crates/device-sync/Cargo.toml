@@ -1,0 +1,44 @@
+[package]
+name = "rhythm-device-sync"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-3.0-or-later"
+description = "Device sync's shared core: records, canonical JSON, digests, field policies, merging and the server protocol's messages (docs/SYNC.md). Pure code, no I/O."
+publish = false
+
+# The planner core's lints, so the app's and the server's shared sync code is
+# held to the same bar as the core it moves.
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[dependencies]
+# Rhythm accounts (account.rs): the password's Argon2id on the device, never
+# on the server (PHASE8-PLAN §2.3). No default features: no random source and
+# no password-hash strings, only the raw derivation.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+# Comparing RFC 3339 times for the `latest` field policy.
+jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+# HKDF-SHA256 for the account's login and unlock values (already in the lock
+# file through rustls and crates/feed).
+ring = "0.17.14"
+serde = { version = "1.0.229", features = ["derive"] }
+# float_roundtrip: a body's floats read back exactly, so its canonical text
+# survives a trip through the wire.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+sha2 = "0.11.1"
+# Clears the password's derived values and the account key from memory.
+zeroize = "1.9.1"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

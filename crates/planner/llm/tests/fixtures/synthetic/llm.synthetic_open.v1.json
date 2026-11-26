@@ -1,0 +1,9 @@
+{
+  "$id": "llm.synthetic_open.v1",
+  "type": "object",
+  "additionalProperties": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 5
+  }
+}

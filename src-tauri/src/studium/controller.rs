@@ -112,6 +112,7 @@ pub(crate) struct Controller {
     state: Mutex<State>,
     changed: Notify,
     notifications: Mutex<std::sync::Weak<super::notification::Notifications>>,
+    #[cfg(feature = "app")]
     views: Mutex<std::sync::Weak<super::views::Views>>,
     view_changed: Notify,
 }
@@ -120,11 +121,13 @@ impl Controller {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
+    #[cfg(feature = "app")]
     pub(crate) fn attach_views(&self, views: &Arc<super::views::Views>) {
         if let Ok(mut saved) = self.views.lock() {
             *saved = Arc::downgrade(views);
         }
     }
+    #[cfg(feature = "app")]
     pub(crate) fn capture_views_close(&self) -> Option<super::views::CloseTicket> {
         self.views
             .lock()
@@ -208,7 +211,33 @@ impl Controller {
             alert_error: self
                 .notifications()
                 .and_then(|notifications| notifications.last_error()),
+            focus: false,
         })
+    }
+    /// One target room's state as the last check left it in memory, for a
+    /// reader that must not start one (the block reminder's seat line,
+    /// `studium::focus`). Callers that hold Store take this lock after it,
+    /// in the same order as a check's publish.
+    pub(crate) fn observation(&self, room_id: &str) -> Option<RoomState> {
+        self.state
+            .lock()
+            .ok()?
+            .results
+            .iter()
+            .find(|room| room.room_id == room_id)
+            .cloned()
+    }
+    /// Puts a room's state in memory as a finished check would, without one.
+    #[cfg(test)]
+    pub(crate) fn set_observation(&self, value: RoomState) {
+        let mut state = self.state.lock().unwrap();
+        state.results.retain(|room| room.room_id != value.room_id);
+        state.results.push(value);
+    }
+    /// How many checks this controller has started.
+    #[cfg(test)]
+    pub(crate) fn started(&self) -> u64 {
+        self.state.lock().unwrap().next
     }
     /// Caller holds Store's mutex, the same boundary as extension disable and
     /// target editing. No await or network operation happens while registering.
@@ -488,8 +517,9 @@ impl Drop for Completion {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod automatic;
-#[cfg(test)]
+// Turning 열람실 off goes through the app's extension switch (`commands.rs`).
+#[cfg(all(test, feature = "app"))]
 mod automatic_tests;

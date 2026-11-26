@@ -1,0 +1,163 @@
+{
+  "$id": "llm.synthetic_mixed.v1",
+  "title": "Synthetic schema for renderer and validator parity",
+  "description": "Covers every keyword the renderer supports.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "classification",
+    "confidence",
+    "reasons",
+    "meta",
+    "tags",
+    "count"
+  ],
+  "properties": {
+    "classification": {
+      "enum": [
+        "new",
+        "similar"
+      ]
+    },
+    "templateId": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "reasons": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "missingRequired": {
+      "type": "array",
+      "maxItems": 9,
+      "items": {
+        "enum": [
+          "title",
+          "dueAt",
+          3,
+          true,
+          null
+        ]
+      }
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 3
+    },
+    "limit": {
+      "type": "integer",
+      "maximum": 7
+    },
+    "ratio": {
+      "type": "number",
+      "minimum": 0.25
+    },
+    "label": {
+      "type": "string",
+      "minLength": 2
+    },
+    "flag": {
+      "type": "boolean",
+      "description": "a flag",
+      "title": "Flag"
+    },
+    "nothing": {
+      "type": "null"
+    },
+    "meta": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z]{1,16}$"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 30
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      }
+    },
+    "tags": {
+      "$ref": "#/$defs/tagList"
+    },
+    "nested": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "maybeList": {
+      "anyOf": [
+        {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "integer"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "examples": [
+        "KRW"
+      ]
+    }
+  },
+  "$defs": {
+    "tagList": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/tag"
+      }
+    },
+    "tag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "weight": {
+          "type": "number",
+          "maximum": 2.5
+        }
+      }
+    }
+  }
+}

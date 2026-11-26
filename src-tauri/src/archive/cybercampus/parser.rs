@@ -6,16 +6,17 @@ use scraper::{ElementRef, Html};
 use std::collections::HashSet;
 
 pub const ORIGIN: &str = "https://eclass.sogang.ac.kr";
-const PAGE_ERROR: &str = "사이버캠퍼스 페이지 형식이 예상과 다릅니다. 기존 보관 자료는 유지됩니다.";
+pub(super) const PAGE_ERROR: &str =
+    "사이버캠퍼스 페이지 형식이 예상과 다릅니다. 기존 보관 자료는 유지됩니다.";
 
 use crate::archive::selector;
-fn text(element: ElementRef<'_>) -> String {
+pub(super) fn text(element: ElementRef<'_>) -> String {
     normalize(&element.text().collect::<Vec<_>>().join(" "))
 }
-fn normalize(value: &str) -> String {
+pub(super) fn normalize(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-fn first_text(root: ElementRef<'_>, css: &str) -> Option<String> {
+pub(super) fn first_text(root: ElementRef<'_>, css: &str) -> Option<String> {
     root.select(selector(css))
         .next()
         .map(text)
@@ -23,7 +24,7 @@ fn first_text(root: ElementRef<'_>, css: &str) -> Option<String> {
 }
 /// eClass identifiers are short ASCII keys; anything else is not used in a
 /// request or a document identity.
-fn key(value: &str) -> Option<String> {
+pub(super) fn key(value: &str) -> Option<String> {
     (!value.is_empty()
         && value.len() <= 64
         && value
@@ -32,7 +33,7 @@ fn key(value: &str) -> Option<String> {
     .then(|| value.to_owned())
 }
 /// The quoted arguments of a JavaScript call such as `goLecture('a','b','c')`.
-fn call_arguments<'a>(value: &'a str, function: &str) -> Option<Vec<&'a str>> {
+pub(super) fn call_arguments<'a>(value: &'a str, function: &str) -> Option<Vec<&'a str>> {
     let start = value.find(&format!("{function}("))? + function.len() + 1;
     let end = start + value[start..].find(')')?;
     Some(
@@ -89,10 +90,21 @@ pub fn terms(body: &str) -> Vec<Term> {
     result
 }
 
+/// A course's weekly meeting as its course card states it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meeting {
+    /// ISO weekdays (1 Monday … 7 Sunday), ascending and distinct.
+    pub weekdays: Vec<u8>,
+    /// `HH:MM` in Korean wall-clock time; the start is before the end.
+    pub start: String,
+    pub end: String,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Course {
     pub key: String,
     pub name: String,
+    /// `None` when the card states no time, or one in a form not read here.
+    pub meeting: Option<Meeting>,
 }
 pub fn courses(body: &str) -> Vec<Course> {
     let document = Html::parse_document(body);
@@ -115,11 +127,77 @@ pub fn courses(body: &str) -> Vec<Course> {
                 result.push(Course {
                     key: course_key,
                     name,
+                    meeting: card_meeting(anchor),
                 });
             }
         }
     }
     result
+}
+
+/// The meeting a course card (the list item around its entry link) states on
+/// its `div.info_txt > span` lines; on 2026-11-24 it was the first of them,
+/// before the credits (the live check V1). A card without
+/// such a line, or whose lines state different meetings, has none.
+fn card_meeting(anchor: ElementRef<'_>) -> Option<Meeting> {
+    let card = anchor
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .find(|element| element.value().name() == "li")?;
+    let mut found: Option<Meeting> = None;
+    for line in card.select(selector("div.info_txt > span")) {
+        let Some(meeting) = meeting(&text(line)) else {
+            continue;
+        };
+        match &found {
+            Some(seen) if *seen != meeting => return None,
+            _ => found = Some(meeting),
+        }
+    }
+    found
+}
+/// `월,수 10:30~11:45`: weekdays joined by commas, then the start and end in
+/// 24-hour `H:MM` or `HH:MM` joined by a tilde, spaces between the parts
+/// allowed. Anything else (an online course's words, class periods, a 12-hour
+/// clock, several meetings) is not read: a time is never guessed.
+pub fn meeting(value: &str) -> Option<Meeting> {
+    let (days, times) = value.split_at(value.find(|c: char| c.is_ascii_digit())?);
+    let mut weekdays = Vec::new();
+    for day in days.split(',') {
+        let mut letters = day.trim().chars();
+        let (Some(letter), None) = (letters.next(), letters.next()) else {
+            return None;
+        };
+        let weekday = "월화수목금토일".chars().position(|c| c == letter)? as u8 + 1;
+        if weekdays.contains(&weekday) {
+            return None;
+        }
+        weekdays.push(weekday);
+    }
+    weekdays.sort_unstable();
+    let times: String = times.chars().filter(|c| !c.is_whitespace()).collect();
+    let (start, end) = times.split_once(['~', '～', '∼'])?;
+    let (start, end) = (clock_time(start)?, clock_time(end)?);
+    (start < end).then_some(Meeting {
+        weekdays,
+        start,
+        end,
+    })
+}
+/// `H:MM` or `HH:MM` within a day, as `HH:MM`.
+fn clock_time(value: &str) -> Option<String> {
+    let (hour, minute) = value.split_once(':')?;
+    if !(1..=2).contains(&hour.len())
+        || minute.len() != 2
+        || !hour
+            .bytes()
+            .chain(minute.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+    (hour < 24 && minute < 60).then(|| format!("{hour:02}:{minute:02}"))
 }
 
 /// A course-entry response is JSON with `isError`; the server keeps the
@@ -265,7 +343,7 @@ pub fn attachments(body: &str) -> Vec<ResourceInput> {
     result
 }
 /// Only eClass's own file-download route on the exact origin.
-fn download_url(href: &str) -> Option<String> {
+pub(super) fn download_url(href: &str) -> Option<String> {
     let url = url::Url::parse(ORIGIN).ok()?.join(href).ok()?;
     (url.origin().ascii_serialization() == ORIGIN
         && url.path() == "/ilos/co/efile_download.acl"

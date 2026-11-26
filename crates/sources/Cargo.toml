@@ -25,6 +25,9 @@ webpki-roots = "1"
 # need OS TLS, so this feature alone enables reqwest's native-tls backend. Only
 # the desktop app enables it; the collector stays Rustls-only.
 studium = ["reqwest/native-tls"]
+# 생활 정보's academic calendar page (`Access::Campus`, `campus.rs`): Rustls like
+# the notice routes; only the desktop app enables it.
+campus = []
 
 [dev-dependencies]
 http = "1"
